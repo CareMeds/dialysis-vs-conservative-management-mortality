@@ -866,7 +866,7 @@ simulate_patient_trajectories <- function(id,
           alive_dest     <- cont_dest[!died]
           
           # only a Hospitalization destination increments the hospitalization count
-          hosp_inc <- alive_dest == "Hospitalization"
+          hosp_inc       <- alive_dest == "Hospitalization"
           
           # count hospitalizations
           if (any(hosp_inc)) {
@@ -1049,7 +1049,8 @@ fit_and_simulate <- function(baseline,
   )
   
   # IPTW weights per patient
-  iptw_dt <- data.table(LOPNR = out_weights$data[[id_name]], sw_IPTW = out_weights$data$w)
+  iptw_dt <- data.table(LOPNR = out_weights$data[[id_name]], 
+                        sw_IPTW = out_weights$data$w)
   
   # drop an old weight column if it already exists
   if ("sw_IPTW" %in% names(baseline_long)) {
