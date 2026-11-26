@@ -33,6 +33,7 @@ load("Data/long_cohort_hosp_krt.Rdata")
 # set parameters
 M <- 10
 M_bootstrap <- 2
+n_bootstraps <- 2
 
 # TRUE = rerun the bootstrap and save the results to the Data folder;
 # FALSE = load the previously saved bootstrap results from the Data folder
@@ -335,12 +336,12 @@ write.xlsx(
                 "Hospitalized in-center (%)",
                 "eDiscussion 1: % days alive spent at home",
                 "eDiscussion 1: % days alive spent at dialysis"),
-    Value   = round(c(e["In-center dialysis"] / 30.44,
+    Value   = round(c(e["In-center dialysis"] / days_per_month,
                       e["In-center dialysis"] / tot * 100,
-                      e["In-center hospitalized"] / 30.44, 
+                      e["In-center hospitalized"] / days_per_month, 
                       e["In-center hospitalized"] / tot * 100,
                       e["Home on dialysis"] / e["Days after dialysis"] * 100,
                       e["In-center dialysis"] / e["Days after dialysis"] * 100), 1)
   ),
-  paste0(results_path, "Supplemental/In_center_split_dialysis_arm.xlsx")
+  paste0(results_path, "Supplemental/Table_S_in_center_split_dialysis_arm.xlsx")
 )
