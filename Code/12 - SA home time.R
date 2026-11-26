@@ -33,7 +33,6 @@ load("Data/long_cohort_hosp_krt.Rdata")
 # set parameters
 M <- 10
 M_bootstrap <- 2
-n_bootstraps <- 2
 
 # TRUE = rerun the bootstrap and save the results to the Data folder;
 # FALSE = load the previously saved bootstrap results from the Data folder
