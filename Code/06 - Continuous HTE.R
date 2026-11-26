@@ -82,6 +82,11 @@ table_risk <- risk_model_table(
   horizon      = horizon
 )
 
+# update albumin to g/dL
+alb <- 10 * c(coef(risk_model_cox)["albumin"], confint(risk_model_cox)["albumin", ])
+round(alb, 3)        # coefficient and 95% CI per 1 g/dL
+round(exp(alb), 3)   # hazard ratio and 95% CI per 1 g/dL
+
 # create plot on hazard scale
 dd <- rms::datadist(elig_cohort)
 options(datadist = "dd")
@@ -93,13 +98,19 @@ risk_model <- rms::cph(
   y = TRUE,
   x = TRUE
 )
+print(plot(Predict(risk_model, fun = exp), ylab = "Hazard Ratio"))
+
+# rescale only the albumin panel: g/L -> g/dL
+p <- rms::Predict(risk_model, fun = exp)
+idx <- p$.predictor. == "albumin"
+p$albumin[idx] <- p$albumin[idx] / 10
 png(
   filename = "Results/Supplemental/Figure_M_HTE_Risk_model.png",
-  width = 2000,
-  height = 2000,
+  width = 3000,
+  height = 1500,
   res = 300
 )
-print(plot(Predict(risk_model, fun = exp), ylab = "Hazard Ratio"))
+print(plot(p, ylab = "Hazard Ratio"))
 dev.off()
 
 # ################################################################################

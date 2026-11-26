@@ -625,7 +625,7 @@ openxlsx::write.xlsx(
 )
 
 ################################################################################
-### Create love plot of main SMDs before and after IPTW #########################
+### Create love plot of main SMDs before and after IPTW ########################
 ################################################################################
 # colors, varnames, and the eligibility balance stats (SMD_elig, SMD_elig_wt,
 # row_names_without_levels) were already computed above, before the loop
@@ -808,3 +808,81 @@ save(
   manual_colors,
   file = file.path("Data/cohort_with_weights.Rdata")
 )
+
+################################################################################
+### Create row for males and convert labs to US units
+################################################################################
+# convert a copy; albumin stays in g/L
+to_us <- function(dt) {
+  out <- copy(dt)
+  out[, `:=`(
+    male          = factor(as.integer(female == "0")),
+    calcium_total = calcium_total / 0.25,   # mmol/L -> mg/dL
+    phosphate     = phosphate / 0.323,      # mmol/L -> mg/dL
+    albumin       = albumin / 10,           # g/L -> g/dL
+    hb            = hb / 0.6206             # mmol/L -> g/dL
+  )]
+  out[]
+}
+
+lab_vars <- c("calcium_total", "phosphate", "albumin", "hb")
+table_vars <- c("female", "male", lab_vars)
+table_labels <- c("Number of individuals", "Female, No. (%)", "Male, No. (%)",
+                  "Total calcium, mg/dL", "Phosphorus, mg/dL",
+                  "Albumin, g/L", "Hemoglobin, g/dL")
+
+# unweighted and weighted table side by side, exported to Excel
+make_table <- function(data, weighting, file, drop_overall = FALSE, smd_fun = NULL, ...) {
+  tables <- lapply(c("unweighted", weighting), function(w_meth) {
+    w <- if (w_meth == "unweighted") NULL else data[[paste0("sw_", w_meth)]]
+    tab <- create_baseline_table(
+      data = data,
+      id_name = "LOPNR",
+      weights = w,
+      vars = table_vars,
+      categoricalVars = c(catvar, "male"),
+      continuousVars = lab_vars,
+      tableCaption = paste("Sex and laboratory measures:", w_meth),
+      tableRowLabels = table_labels,
+      ...
+    )$raw_table
+    if (!is.null(smd_fun)) tab[-1, "SMD"] <- smd_fun(data, w)   # row 1 is the sample size
+    if (drop_overall) tab <- tab[, -1]
+    tab
+  })
+  openxlsx::write.xlsx(cbind(tables[[1]], "", tables[[2]]), rowNames = TRUE, file = file)
+}
+
+# eTable 13: SMD compares registered with ALL eligible patients
+smd_vs_all <- function(data, w) {
+  if (is.null(w)) w <- rep(1, nrow(data))
+  reg <- data$S == 1
+  sprintf("%.3f", sapply(table_vars, function(v) {
+    x <- as.numeric(as.character(data[[v]]))
+    abs(weighted.mean(x[reg], w[reg]) - mean(x)) / sd(x)
+  }))
+}
+
+baseline_us <- to_us(baseline)
+
+# Table 1: dialysis vs conservative management
+make_table(baseline_us, "IPTW", "Results/Main/Table_S1_sex_labs_US.xlsx",
+           treatmentColumn = trt_var,
+           treatmentLabel = treatment_label,
+           controlLabel = control_label)
+
+# HD vs PD
+data_hd_pd <- baseline_us[dialysis_type != "Conservative management"]
+data_hd_pd[, dialysis_type := droplevels(dialysis_type)]
+make_table(data_hd_pd, "IPTW", "Results/Supplemental/Table_S_HD_PD_sex_labs_US.xlsx",
+           drop_overall = TRUE,
+           treatmentColumn = "dialysis_type",
+           treatmentValue = "HD", controlValue = "PD",
+           treatmentLabel = "HD", controlLabel = "PD")
+
+# eTable 13: treatment registered vs not registered
+make_table(to_us(elig_cohort), "IPSW", "Results/Supplemental/Table_S_eligible_sex_labs_US.xlsx",
+           smd_fun = smd_vs_all,
+           treatmentColumn = "S",
+           treatmentLabel = "Treatment registered",
+           controlLabel = "Treatment not registered")
