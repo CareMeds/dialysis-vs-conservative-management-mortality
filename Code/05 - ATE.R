@@ -73,7 +73,6 @@ unit <- "months"
 
 # Loop through each outcome variable
 n_bootstraps <- 1000
-horizon <- 2 * 365
 # Loop through each weighting method
 for (w_meth in w_meths) {
   # Set weights: use 1 for unweighted, otherwise use specified weights

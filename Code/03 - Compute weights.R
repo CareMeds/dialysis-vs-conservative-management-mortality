@@ -146,6 +146,7 @@ control_label <- "Conservative management"
 non_normal_vars <- c("age",
                      "Davies_score",
                      "egfr2021",
+                     "crp",
                      "n_hospital",
                      "n_cvd_hospital")
 

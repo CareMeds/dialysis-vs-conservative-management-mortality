@@ -28,7 +28,6 @@ source("Code/utils/compute_absolute_relative_risks.R")
 
 # load data
 load("Data/cohort_with_prob.Rdata")
-n_bootstraps <- 10
 
 # -----------------------------
 # Build a results table for one subgroup, in the same row-by-row
