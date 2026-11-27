@@ -231,6 +231,33 @@ create_baseline_table <- function(data,
   ))
 }
 
+# Writes an unweighted and a weighted sex/labs table side by side to Excel.
+# smd: optional list(unweighted = , weighted = ) to replace the default SMD
+# column (one value per row of table_vars). ... is passed to
+# create_baseline_table() (treatmentColumn, labels, etc.).
+export_sex_labs_us_table <- function(data, weights, file, smd = NULL, drop_overall = FALSE, ...) {
+  one_table <- function(w, smd_values) {
+    tab <- create_baseline_table(
+      data = data,
+      id_name = "LOPNR",
+      weights = w,
+      vars = table_vars,
+      categoricalVars = c("female", "male"),
+      continuousVars = lab_vars,
+      IQRVars = intersect(non_normal_vars, lab_vars),
+      tableCaption = "Sex and laboratory measures",
+      tableRowLabels = table_labels,
+      ...
+    )$raw_table
+    if (!is.null(smd_values)) tab[-1, "SMD"] <- sprintf("%.3f", smd_values)   # row 1 is the sample size
+    if (drop_overall) tab <- tab[, -1]
+    tab
+  }
+  unweighted <- one_table(NULL, smd$unweighted)
+  weighted <- one_table(weights, smd$weighted)
+  openxlsx::write.xlsx(cbind(unweighted, "", weighted), rowNames = TRUE, file = file)
+}
+
 # Insert a labeled header row before each named section of a baseline table
 # (blank data cells, with the section name as the row's label), instead of
 # manually rbind()-ing hardcoded row-index slices with plain blank

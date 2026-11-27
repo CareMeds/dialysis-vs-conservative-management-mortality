@@ -412,6 +412,18 @@ diagnoses.dictionary <- function(inpatient_dt,
   )
 }
 
+# convert a copy; albumin (g/L) and CRP (mg/L) are unchanged
+to_us <- function(dt) {
+  out <- copy(dt)
+  out[, `:=`(
+    male          = factor(as.integer(female == "0")),
+    calcium_total = calcium_total / 0.25,   # mmol/L -> mg/dL
+    phosphate     = phosphate / 0.323,      # mmol/L -> mg/dL
+    hb            = hb / 0.6206             # mmol/L -> g/dL
+  )]
+  out[]
+}
+
 # Helper function to format a number
 fmt <- function(x, digits = 1) {
   sprintf(paste0("%.", digits, "f"), round(x, digits))
