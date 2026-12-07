@@ -1,79 +1,137 @@
 ################################################################################
-### Decision for dialysis versus conservative management
-### PART 2 - Coavariate and outcome derivation
+#                                                                              #
+#   Decision for dialysis versus conservative management                       #
+#   PART 2 - Covariate and outcome derivation                                  #
+#                                                                              #
+################################################################################
+#
+#  Purpose  Adds the covariates (measured on the decision date, day 0) and the
+#           outcomes to the analysis cohort and the eligibility cohort, and
+#           builds the long hospitalization and KRT tables used for home time.
+#  Input    cohort.Rdata (from 01), merged_ckd.Rdata and snr_rrt_long.Rdata
+#           (from 00), inpatient/outpatient diagnoses, drug register
+#  Output   analysis_data_cohort.Rdata, analysis_data_elig_cohort.Rdata
+#           long_cohort_hosp_krt_<h>y.Rdata (one per time horizon)
+#
+#  Look-back windows (months before day 0)
+#    comorbidities [-inf, 0], cancer [-36, 0], hospitalizations [-12, 0],
+#    medications [-6, 0], CRP [-12, 0], kidney disease and clinic [-inf, 0]
+#
+#  Sections
+#    0. Set-up
+#    1. Covariates and outcomes, per cohort (loop)
+#       1.1  Type of dialysis          1.8  Education
+#       1.2  Comorbidities             1.9  Clinic level and region
+#       1.3  Hospitalizations          1.10 Calendar year
+#       1.4  Medications               1.11 Outcomes
+#       1.5  ESA and iron              1.12 Hospitalization and KRT tables
+#       1.6  CRP                       1.13 Categorized covariates and save
+#       1.7  Primary kidney disease
+#
 ################################################################################
 
-# set-up
-rm(list = ls(all.names = TRUE))
+#==============================================================================#
+# 0. Set-up --------------------------------------------------------------------
+#==============================================================================#
+
+# remove history (keep the settings defined in Run all.R)
+rm(list = setdiff(
+  ls(all.names = TRUE),
+  c(
+    "horizon_yrs",
+    "horizon_days",
+    "days_per_month",
+    "outcome_var",
+    "time2outcome_var",
+    "n_bootstraps",
+    "data_path",
+    "results_path",
+    "fast_run_scripts",
+    "start_date",
+    "end_date",
+    "id_name"
+  )
+))
 set.seed(1)
-setwd(
-  "P:/SCREAM2/SCREAM2_Research/Carolien Maas/Project Dialysis versus Conservative Management/"
-)
 
 # load libraries
 library(data.table)
 
 # load functions
 pacman::p_load("dplyr", "tidyr", "readr", "lubridate", "stringr")
-source("Code/utils/data_manipulation.R")
-source("Code/utils/outcome_derivation.R")
+source("Code/utils/data_preparation.R")
 
 # load data
-load("Data/new_cohort.Rdata")
-load("Data/merged_ckd.Rdata")
-load("Data/cleaned/snr_inpatient.Rdata")
-load("Data/cleaned/snr_outpatient.Rdata")
-load("Data/cleaned/snr_rrt_long.Rdata")
-load("Data/cleaned/snr_lmed.Rdata")
-load("Data/cleaned/snr_death.Rdata")
+load(file.path(data_path, "cohort.Rdata"))
+load(file.path(data_path, "merged_ckd.Rdata"))
+load(file.path(data_path, "snr_rrt_long.Rdata"))
+snr_inpatient <- readRDS("Z:/SNR_Swedish_Renal_Registry/Data/raw data tables/snr_inpatient.rds")
+snr_outpatient <- readRDS("Z:/SNR_Swedish_Renal_Registry/Data/raw data tables/snr_outpatient.rds")
+snr_lmed <- readRDS("Z:/SNR_Swedish_Renal_Registry/Data/raw data tables/snr_lmed.rds")
 
-# convert inpatient
-inpatient <- UT_R_PAR_SV_123160_2023
-setDT(inpatient)
-inpatient[, INDATUMA := as.IDate(as.character(INDATUMA), format = "%Y%m%d")]
-inpatient[, UTDATUMA := as.IDate(as.character(UTDATUMA), format = "%Y%m%d")]
+# set as data tables
+setDT(snr_inpatient)
+setDT(snr_outpatient)
+setDT(snr_lmed)
 
-# convert inpatient
-outpatient <- UT_R_PAR_OV_123160_2023
-setDT(outpatient)
+# set dates (stored as text yyyymmdd in the raw tables); incomplete dates, e.g.
+# only the year registered, become NA
+snr_inpatient[, c("INDATUMA", "UTDATUMA") := lapply(.SD, 
+                                                    as.IDate, 
+                                                    format = "%Y%m%d"), 
+              .SDcols = c("INDATUMA", "UTDATUMA")]
+snr_outpatient[, INDATUMA := as.IDate(INDATUMA, format = "%Y%m%d")]
+snr_lmed[, EDATUM := as.IDate(EDATUM, format = "%Y-%m-%d")]
 
-# convert lmed
-lmed <- UT_R_LMED_123160_2023
-setDT(lmed)
-lmed[, EDATUM := as.IDate(EDATUM, format = "%Y%m%d")]
+# time horizons (in years) for which outcomes, follow-up end dates and
+# hospitalization/KRT tables are made, so the data files of 00, 01 and 02 serve
+# both the two- and the five-year analyses
+horizons <- c(2, 5)
 
-# ID name
-id_name <- "LOPNR"
-
-################################################################################
-### Add covariates to eligible cohort without treatment decision and analysis cohort
-################################################################################
+#==============================================================================#
+# 1. Covariates and outcomes, per cohort ---------------------------------------
+#==============================================================================#
+# the same steps are run for the analysis cohort (cohort) and the eligibility
+# cohort (elig_cohort); the hospitalization and KRT tables (1.12) are made for
+# the analysis cohort only
 for (cohort_name in c("cohort", "elig_cohort")) {
   cat("Working on", cohort_name, "\n")
   # evaluate for correct cohort
   working_cohort <- eval(parse(text = cohort_name))
   
-  ################################################################################
-  ### Type of dialysis (HD or PD)
-  ################################################################################
+  ## 1.1 Type of dialysis (HD or PD) -------------------------------------------
+  # decision_modality1 is registered in Swedish: conservative management, HD
+  # (in-centre, self-care or home HD) or PD (incl. assisted PD)
   working_cohort[, dialysis_type := fifelse(
-    decision_modality1 == "Konservativ behandling", "Conservative management",
+    decision_modality1 == "Konservativ behandling",
+    "Conservative management",
     fifelse(
-      decision_modality1 %in% c("HD", "Sj\xe4lv-HD", "Hem-HD"), "HD",
+      decision_modality1 %in% c("HD", "Sj\xe4lv-HD", "Hem-HD"),
+      "HD",
       fifelse(
-        decision_modality1 %in% c("PD", "Assisterad PD"), "PD",
+        decision_modality1 %in% c("PD", "Assisterad PD"),
+        "PD",
         NA_character_
       )
     )
   )]
-  working_cohort[, dialysis_type := factor(
-    dialysis_type,
-    levels = c("PD", "HD", "Conservative management")
-  )]
+  working_cohort[, dialysis_type := factor(dialysis_type,
+                                           levels = c("PD", 
+                                                      "HD", 
+                                                      "Conservative management"))]
   
-  ################################################################################
-  ### Add comorbidities acs, hyperten, vhd, cevd, af, arrh, lung, thrombo, liver, fracture, aki
-  ################################################################################
+  ## 1.2 Comorbidities on the decision date (visit_date) -----------------------
+  # 01 measured the Davies comorbidities at the start of the eligibility window;
+  # they are computed again here, on the decision date
+  Davies_comorbidities <- c("cancer",
+                            "ihd",
+                            "pvd",
+                            "hf",
+                            "dm",
+                            "scvd",
+                            "copd",
+                            "cirr",
+                            "psycho")
   other_comorb <- c(
     "acs",
     "hyperten",
@@ -88,61 +146,81 @@ for (cohort_name in c("cohort", "elig_cohort")) {
     "aki"
   )
   
-  # create dictionary of comorbidities from snr_inpatient and snr_outpatient
-  in_out_dict <- diagnoses.dictionary(
-    inpatient_dt = UT_R_PAR_SV_123160_2023,
-    outpatient_dt = UT_R_PAR_OV_123160_2023,
-    lopnr_obtain_diag = unique(working_cohort$LOPNR),
-    comorbidities = other_comorb,
-    max_date_dict = data.table(LOPNR = unique(working_cohort$LOPNR), max_date = end_date)
-  )
-  if (cohort_name == "cohort") {
-    save(in_out_dict, file = "P:/SCREAM2/SCREAM2_Research/Carolien Maas/Project Dialysis versus Conservative Management/Data/other_comorb.Rdata")
-  }
+  # comorbidities that count from [-inf, 0]; cancer counts from [-36, 0] months
+  # (below)
+  comorb_inf <- c(setdiff(Davies_comorbidities, "cancer"), other_comorb)
   
-  # merge with cohort
-  cohort_other_comorb <- merge(
-    working_cohort,
-    in_out_dict$diagnoses_dt,
-    by = c(id_name, "visit_date"),
-    all.x = TRUE
+  # all diagnoses from snr_inpatient and snr_outpatient (before end_date)
+  diagnoses <- get_diagnoses(
+    inpatient_dt = snr_inpatient,
+    outpatient_dt = snr_outpatient,
+    ids = unique(working_cohort$LOPNR),
+    max_date_dict = data.table(
+      LOPNR = unique(working_cohort$LOPNR),
+      max_date = end_date
+    )
   )
   
-  # retrieve past info infinitely after merging with cohort
-  for (comorbidity in other_comorb) {
-    cohort_other_comorb <- retrieve_past_info(
+  # cohort without the Davies comorbidities from 01
+  cohort_other_comorb <- working_cohort[, !c(Davies_comorbidities,
+                                             "Davies_score"), 
+                                        with = FALSE]
+  
+  # comorbidities count from [-inf, 0]: 1 if diagnosed on or before the decision
+  # date
+  for (comorbidity in comorb_inf) {
+    cohort_other_comorb[, (comorbidity) := any_event(
       dt = cohort_other_comorb,
-      dictionary = in_out_dict$diagnoses_dt,
+      dictionary = diagnosis_dates(diagnoses = diagnoses, 
+                                   comorbidity = comorbidity),
       id_name = id_name,
       date_name = "visit_date",
-      var_name = comorbidity,
-      lookback_months = Inf,
-      fill_with_zero = TRUE # set remaining NA to zero
-    )
+      lookback_months = Inf
+    )]
   }
   
-  ################################################################################
-  ### Hospitalizations in past year
-  ################################################################################
-  # obtain inpatient info, only relevant patients
-  dia_dt <- inpatient[LOPNR %in% working_cohort$LOPNR, .SD[1], by = c(id_name, "INDATUMA")][, c(id_name, "INDATUMA", "HDIA"), with = FALSE]
+  # cancer counts from [-36, 0] months: 1 if the decision date falls in a cancer
+  # period (from a cancer diagnosis until 36 months later, as in 01)
+  cohort_other_comorb[, cancer := in_any_period(
+    dt = cohort_other_comorb,
+    periods = cancer_periods(diagnoses = diagnoses, months = 36),
+    id_name = id_name,
+    date_name = "visit_date",
+    start_name = "cancer_start",
+    end_name = "cancer_end"
+  )]
+  
+  # Davies score on the decision date
+  cohort_other_comorb[, Davies_score := rowSums(.SD, na.rm = TRUE),
+                      .SDcols = Davies_comorbidities]
+  
+  ## 1.3 Hospitalizations in the past year -------------------------------------
+  # obtain snr_inpatient info, only relevant patients
+  inpatient_dx_dt <- snr_inpatient[LOPNR %in% working_cohort$LOPNR, 
+                                   .SD[1],
+                                   by = c(id_name, "INDATUMA")][, c(id_name,
+                                                                    "INDATUMA",
+                                                                    "HDIA"), 
+                                                                with = FALSE]
   
   # calculate the number of hospitalizations in past year (any + cardiovascular)
-  # define start_date from which to look at hospitalizations by taking into account leap years properly
-  hospital <- dia_dt[working_cohort[, .(
+  # define start_date from which to look at hospitalizations by taking into
+  # account leap years properly
+  hosp_counts <- inpatient_dx_dt[working_cohort[, .(
     id = get(id_name),
     visit_date,
-    start_date = lubridate::add_with_rollback(
-      visit_date,
-      lubridate::period(-12, units = "months"),
-      roll_to_first = FALSE
-    )
-  )], on = .(LOPNR = id, INDATUMA >= start_date, INDATUMA <= visit_date), nomatch = NULL][, .(n_hospital = .N,
-                                                                                              n_cvd_hospital = sum(startsWith(HDIA, "I"), na.rm = TRUE)), by = .(LOPNR)]
+    start_date = add_period(date = visit_date, months = -12)
+  )], on = .(LOPNR = id,
+             INDATUMA >= start_date,
+             INDATUMA <= visit_date), 
+  nomatch = NULL][, .(n_hospital = .N,
+                      n_cvd_hospital = sum(startsWith(HDIA, "I"), 
+                                           na.rm = TRUE)),
+                  by = .(LOPNR)]
   
   # merge with cohort
   cohort_hosp <- merge(cohort_other_comorb,
-                       hospital,
+                       hosp_counts,
                        by = id_name,
                        all.x = TRUE)
   
@@ -152,12 +230,15 @@ for (cohort_name in c("cohort", "elig_cohort")) {
     n_cvd_hospital = fifelse(is.na(n_cvd_hospital), 0L, n_cvd_hospital)
   )]
   
-  ################################################################################
-  ### Medications and iron based on ATC code
-  ################################################################################
-  lmed_dict <- lmed[LOPNR %in% working_cohort$LOPNR, c(id_name, "EDATUM", "ATC"), with = FALSE][, unique(.SD)]
+  ## 1.4 Medications based on ATC code -----------------------------------------
+  # drug register: dispensed prescriptions (one row per patient, date and ATC
+  # code)
+  lmed_dict <- snr_lmed[LOPNR %in% working_cohort$LOPNR, c(id_name,
+                                                           "EDATUM", 
+                                                           "ATC"), 
+                        with = FALSE][, unique(.SD)]
   
-  # create medications data frames
+  # ATC code patterns per medication class
   med_patterns <- list(
     bblock       = "^C07",
     calblock     = "^C08",
@@ -165,124 +246,112 @@ for (cohort_name in c("cohort", "elig_cohort")) {
     rasi         = "^C09A|^C09B|^C09C|^C09D",
     lipid        = "^C10",
     esa          = "^B03XA",
-    phosbinder   = "^V03AE02|^V03AE03|^V03AE04|^V03AE05|^V03AE06|^V03AE07|^V03AE08",
+    phosbinder   = paste0(
+      "^V03AE02|^V03AE03|^V03AE04|^V03AE05|^V03AE06|",
+      "^V03AE07|^V03AE08"
+    ),
     vitamind     = "^A11CC",
     digoxin      = "^C01AA05",
     vasodilator  = "^C01D",
     antiplatelet = "^B01AC",
     anticoag     = "^B01AA|^B01AE07|^B01AF|^B01AX05",
-    # potasbinder  = "^V01AE01|^V03AE09|^V03AE10",
     iron_po      = "^B03AA|^B03AB|^B03AD|^B03AE",
     iron_iv      = "^B03AC"
   )
   
-  # extract medications
-  lmed_dt <- create_dummies(
-    dt = lmed_dict,
-    var_names = names(med_patterns),
-    patterns = med_patterns,
-    id_name = id_name,
-    col_name = "ATC",
-    date_name = "EDATUM"
-  )
-  if (cohort_name == "cohort") {
-    save(lmed_dt, file = "P:/SCREAM2/SCREAM2_Research/Carolien Maas/Project Dialysis versus Conservative Management/Data/lmed_dt.Rdata")
-  }
-  
-  # append to cohort
-  cohort_med <- merge(cohort_hosp,
-                      lmed_dt,
-                      by = c(id_name, "visit_date"),
-                      all.x = TRUE)
-  
-  # retrieve past info infinitely after merging with cohort
+  # medication use: 1 if the class itself was dispensed at least once in [-6, 0]
+  # months
+  cohort_med <- copy(cohort_hosp)
   for (medication in names(med_patterns)) {
-    cohort_med <- retrieve_past_info(
+    # dictionary: the dates on which this class was dispensed
+    med_dict <- lmed_dict[stringi::stri_detect_regex(ATC, 
+                                                     med_patterns[[medication]]) %in% TRUE, 
+                          .(LOPNR, visit_date = EDATUM)]
+    cohort_med[, (medication) := any_event(
       dt = cohort_med,
-      dictionary = lmed_dt,
+      dictionary = med_dict,
       id_name = id_name,
       date_name = "visit_date",
-      var_name = medication,
-      lookback_months = 6,
-      fill_with_zero = TRUE # set remaining NA to zero
-    )
+      lookback_months = 6
+    )]
   }
   
-  ################################################################################
-  ### Combine esa and iron from CKD and medications data
-  ################################################################################
-  # extract iron
+  ## 1.5 ESA and iron: combine the kidney registry and the drug register -------
+  # kidney registry: ESA and iron as recorded at the most recent visit with an
+  # ESA or iron record in [-6, 0] months (several records on one day: 1 if any
+  # says so)
   esa_iron_ckd_dt <- merged_ckd[LOPNR %in% working_cohort$LOPNR &
                                   (!is.na(iron_med) |
-                                     !is.na(esa)), c(id_name, "visit_date", "esa", "iron_med", "iron_type", "crp"), with = FALSE][, unique(.SD)]
+                                     !is.na(esa)), .(
+                                       esa_ckd     = max(fifelse(
+                                         !is.na(esa) & esa == 1, 1, 0)),
+                                       iron_iv_ckd = max(fifelse(
+                                         !is.na(iron_type) & 
+                                           iron_type == "i.v.", 1, 0
+                                       )),
+                                       iron_po_ckd = max(fifelse(
+                                         !is.na(iron_type) &
+                                           iron_type == "p.o.", 1, 0
+                                       ))
+                                     ), by = c(id_name, "visit_date")]
   
-  # iron from medications dt
-  esa_iron_med_dt <- cohort_med[!is.na(esa) |
-                                  !is.na(iron_iv) |
-                                  !is.na(iron_po), c(id_name, "visit_date", "esa", "iron_iv", "iron_po"), with = FALSE][, unique(.SD)]
-  
-  # combine iron_dt from CKD and medications data
-  esa_iron_dt <- merge(
-    esa_iron_ckd_dt,
-    esa_iron_med_dt,
-    by = c(id_name, "visit_date"),
-    all.x = TRUE
-  )
-  esa_iron_dt[, `:=`
-              (
-                esa = fifelse((!is.na(esa.x) & esa.x == 1) |
-                                (!is.na(esa.y) & esa.y == 1), 1, 0),
-                iron_iv = fifelse((!is.na(iron_type) &
-                                     iron_type == "i.v.") |
-                                    (!is.na(iron_iv) &
-                                       iron_iv == 1), 1, 0),
-                iron_po = fifelse((!is.na(iron_type) &
-                                     iron_type == "p.o.") |
-                                    (!is.na(iron_po) &
-                                       iron_po == 1), 1, 0)
-              )]
-  esa_iron_dt <- esa_iron_dt[, c(id_name, "visit_date", "esa", "iron_iv", "iron_po"), with = FALSE]
-  if (cohort_name == "cohort") {
-    save(esa_iron_dt, file = "P:/SCREAM2/SCREAM2_Research/Carolien Maas/Project Dialysis versus Conservative Management/Data/esa_iron_dt.Rdata")
-  }
-  
-  # add esa and iron to cohort by one year look back for iron
+  # ESA and iron use: 1 if either source says so, the drug register (dispensing
+  # in [-6, 0] months, cohort_med above) or the kidney registry (eTable 3
+  # footnote)
   cohort_esa_iron <- copy(cohort_med)
-  for (var_name in c("esa", "iron_iv", "iron_po", "crp")) {
-    cohort_esa_iron[, (var_name) := NA_real_]
-    if (var_name == "crp") {
-      dict <- esa_iron_ckd_dt
-    } else{
-      dict <- esa_iron_dt
-    }
-    cohort_esa_iron <- retrieve_past_info(
+  for (var_name in c("esa", "iron_iv", "iron_po")) {
+    # kidney registry: value at the latest record in [-6, 0] months
+    ckd_value <- latest_value(
       dt = cohort_esa_iron,
-      dictionary = dict,
+      dictionary = esa_iron_ckd_dt,
       id_name = id_name,
       date_name = "visit_date",
-      var_name = var_name,
-      lookback_months = 12,
-      fill_with_zero = TRUE # set remaining NA to zero
+      var_name = paste0(var_name, "_ckd"),
+      lookback_months = 6
     )
+    ckd_value[is.na(ckd_value)] <- 0  # no record in [-6, 0] months: 0
+    cohort_esa_iron[, (var_name) := pmax(get(var_name), ckd_value)]
   }
   
-  ################################################################################
-  ### Primary kidney disease from snr_ckd data
-  ################################################################################
-  # obtain information from snr_ckd
-  # 0 = no primary kidney disease
-  # 1 = Diabetesnefropati
-  # 2 = Hyperoni
-  # 3 = Other, i.e., Adult polycystisk njursjukdom, Glomerulonefrit, Pyelonefrit, Renovaskular, Uremi UNS
+  ## 1.6 CRP (not required for eligibility; can be missing, imputed in 03) -----
+  # latest CRP of the past year [-12, 0], as the other labs in 01
+  crp_dt <- merged_ckd[LOPNR %in% working_cohort$LOPNR &
+                         !is.na(crp), c(id_name, "visit_date", "crp"),
+                       with = FALSE][, unique(.SD)]
+  cohort_crp <- copy(cohort_esa_iron)
+  cohort_crp[, crp := latest_value(
+    dt = cohort_crp,
+    dictionary = crp_dt,
+    id_name = id_name,
+    date_name = "visit_date",
+    var_name = "crp",
+    lookback_months = 12  # none: missing (NA)
+  )]
+  # numeric, also if CRP is stored as whole numbers (03 imputes it)
+  cohort_crp[, crp := as.numeric(crp)]
+  # NA when CRP missing; 03 recomputes it from crp_imp after imputation
+  cohort_crp[, log_crp := log(crp + 1)]
+  
+  ## 1.7 Primary kidney disease ------------------------------------------------
+  # 1 = Diabetesnefropati, 2 = Hypertoni, 3 = Other (polycystic kidney disease,
+  # glomerulonephritis, pyelonephritis, renovascular, uremia NOS)
   prd_dt <- merged_ckd[LOPNR %in% working_cohort$LOPNR &
-                         !is.na(prd_cat), c(id_name, "visit_date", "prd_cat"), with =
-                         FALSE][, unique(.SD)]
+                         !is.na(prd_cat), c(id_name, "visit_date", "prd_cat"),
+                       with = FALSE][, unique(.SD)]
   prd_dt[, prd_cat := fifelse(prd_cat == "Diabetesnefropati",
                               1,
                               fifelse(prd_cat == "Hypertoni", 2, 3))]
   
-  # add prd to cohort_iron, looking infinitely back
-  cohort_prd <- prd_dt[cohort_esa_iron, on = c(id_name, "visit_date"), roll = TRUE]
+  # primary kidney disease of the latest record, any time before [-inf, 0]
+  cohort_prd <- copy(cohort_crp)
+  cohort_prd[, prd_cat := latest_value(
+    dt = cohort_prd,
+    dictionary = prd_dt,
+    id_name = id_name,
+    date_name = "visit_date",
+    var_name = "prd_cat",
+    lookback_months = Inf
+  )]
   
   # define as factor
   cohort_prd[, prd_cat := factor(
@@ -291,37 +360,36 @@ for (cohort_name in c("cohort", "elig_cohort")) {
     labels = c("Diabetesnefropati", "Hypertoni", "Other")
   )]
   
-  ################################################################################
-  ### Education category
-  ################################################################################
-  # extract education, only keep earliest education date for each patient
+  ## 1.8 Education -------------------------------------------------------------
+  # edu = 1 if the kidney registry has an information/education record
+  # (info_date1, info_type1) dated on or before the decision date
+  # dates of the education records
   edu_dt <- merged_ckd[LOPNR %in% working_cohort$LOPNR &
                          !is.na(info_date1) &
-                         !is.na(info_type1), c(id_name, "info_date1", "info_type1"), with = FALSE][, `:=`
-                                                                                                   (visit_date = as.IDate(info_date1, format = "%m/%d/%Y"),
-                                                                                                     edu = 1)][order(visit_date), .SD[1], by = id_name]
+                         !is.na(info_type1), .(LOPNR, 
+                                               visit_date = as.IDate(info_date1, 
+                                                                     format = "%m/%d/%Y"))]
   
-  # merge with cohort
-  cohort_prd[, edu := NA_real_]
-  cohort_edu <- retrieve_past_info(
-    dt = cohort_prd,
+  # 1 if an education record is dated on or before the decision date [-inf, 0]
+  cohort_edu <- copy(cohort_prd)
+  cohort_edu[, edu := any_event(
+    dt = cohort_edu,
     dictionary = edu_dt,
     id_name = id_name,
     date_name = "visit_date",
-    var_name = "edu",
-    lookback_months = Inf,
-    fill_with_zero = TRUE # set remaining NA to zero
-  )
+    lookback_months = Inf
+  )]
   
-  ################################################################################
-  ### Clinic level
-  ################################################################################
+  ## 1.9 Clinic level and region -----------------------------------------------
+  # clinic, county and region (healthcare region, from the county) of the latest
+  # record
   geo_dt <- merged_ckd[LOPNR %in% working_cohort$LOPNR &
                          (!is.na(clinic) |
                             !is.na(county)), # at least one is non-missing
-                       c(id_name, "visit_date", "clinic", "county"), with = FALSE][, unique(.SD)]
+                       c(id_name, "visit_date", "clinic", "county"), 
+                       with = FALSE][, unique(.SD)]
   
-  # Define mapping as a named vector
+  # county -> healthcare region
   county_to_region <- c(
     "Stockholm"       = "Stockholm",
     "Skane"           = "Sodra",
@@ -338,28 +406,23 @@ for (cohort_name in c("cohort", "elig_cohort")) {
     "Dalarna"         = "Vastra",
     "Gavleborg"       = "Vastra",
     "Kalmar"          = "Other regions",
-    # "Sydostra",
     "Ostergotland"    = "Other regions",
-    # "Sydostra",
     "Gotland"         = "Other regions",
-    # "Sydostra",
     "Norrbotten"      = "Other regions",
-    # "Norra",
     "Vasterbotten"    = "Other regions",
-    # "Norra",
     "Vasternorrland"  = "Other regions",
-    # "Norra",
     "Jamtland"        = "Other regions",
-    # "Norra",
+    # Okand / Ok\xe4nd mean Unknown: these are all referred to other
+    # disciplines, merge with reference
+    "Okand"           = "Other regions",
     "Ok\xe4nd"        = "Other regions",
-    # meaning Unknown, these are all referred to other disciplines, merge with reference
-    "Utrikes"         = "Other regions"  # meaning Emigrated, merge with reference
+    # Utrikes means Emigrated, merge with reference
+    "Utrikes"         = "Other regions"
   )
   
   # Add region column based on mapping
   geo_dt[, region := county_to_region[county]]
   
-  # create clinic levels
   # local clinics
   clinic_lev1 <- c(
     "Avesta",
@@ -371,9 +434,7 @@ for (cohort_name in c("cohort", "elig_cohort")) {
     "Karlskoga",
     "Koping",
     "Ljungby",
-    # "Lyckesele",
     "Lycksele",
-    # new
     "Mora",
     "Motala",
     "Nykoping",
@@ -390,7 +451,7 @@ for (cohort_name in c("cohort", "elig_cohort")) {
     "Falkoping",
     "Gbg, Lundby",
     "Trelleborg",
-    "Utrikes"     # emigration merged with local
+    "Utrikes"
   )
   
   # regional clinics
@@ -399,9 +460,7 @@ for (cohort_name in c("cohort", "elig_cohort")) {
     "Danderyd",
     "Eskilstuna",
     "Falun",
-    # "Gävle",
     "Gavle",
-    # new
     "Halmstad",
     "Helsingborg",
     "Jonkoping",
@@ -418,23 +477,18 @@ for (cohort_name in c("cohort", "elig_cohort")) {
     "Vaxjo",
     "Ostersund",
     "Trollhattan",
-    "Ej Njurmedicin"  # referred back to other discipline, merged with regional
+    "Ej Njurmedicin"
   )
   
   # academic clinics
   clinic_lev3 <- c(
-    # "Gbg SU/Ostra dialysmott",
     "Gbg SU/Ostra",
-    # new
     "Gbg, SU/Njurmed",
     "Gbg, SU/Trpl",
-    # new
     "Karolinska Njur med",
     "Linkoping",
     "Lund Njurmed",
-    # "Malmo, njurmed",
     "Malmo, Heleneholms",
-    # new
     "Molndal",
     "Uppsala, med",
     "Uppsala, Trpl",
@@ -442,23 +496,28 @@ for (cohort_name in c("cohort", "elig_cohort")) {
     "Orebro",
     "Gbg/Ostra",
     "Huddinge-K Njur med",
-    # "Huddinge-K Njur med (Gammal)",
     "Huddinge-K, Trpl",
-    # new
     "Malmo",
     "Solna-K Njur med",
-    # "Solna-K Njur med (Gammal)",
     "Solna, diaverum",
-    # new
     "Nacka",
-    # dialysis unit, academic
     "Sodertalje",
-    # dialysis unit, academic
-    "J\xe4rf\xe4lla"       # dialysis unit, academic
+    "J\xe4rf\xe4lla"
   )
   
-  # merge and assign clinic levels, infinite look-back
-  cohort_geo <- geo_dt[cohort_edu, on = .(LOPNR, visit_date), roll = TRUE]
+  # clinic, county and region of the latest record with a clinic or county, any
+  # time before [-inf, 0]
+  cohort_geo <- copy(cohort_edu)
+  
+  # (all three from the same record, as in a rolling join)
+  cohort_geo[, c("clinic", "county", "region") := latest_value(
+    dt = cohort_geo,
+    dictionary = geo_dt,
+    id_name = id_name,
+    date_name = "visit_date",
+    var_name = c("clinic", "county", "region"),
+    lookback_months = Inf
+  )]
   
   # create factor for clinic level
   cohort_geo[, clinic_level := factor(
@@ -475,118 +534,87 @@ for (cohort_name in c("cohort", "elig_cohort")) {
     labels = c("Local", "Regional", "Academic")
   )]
   
-  ################################################################################
-  ### Nursing home
-  ################################################################################
-  # keep only nursing home
-  nursing_dt <- outpatient[MVO == "020" |
-                             MVO == "243" |
-                             MVO == "246", c(id_name, "INDATUMA"), with = FALSE][, `:=`
-                                                                                 (visit_date = as.IDate(as.character(INDATUMA), format = "%Y%m%d"),
-                                                                                   nursing_home = 1)][order(visit_date), .SD[1], by = id_name]
+  ## 1.10 Calendar year --------------------------------------------------------
+  cohort_year <- cohort_geo[, calendar_year := year(as.IDate(visit_date))]
   
-  # merge with cohort
-  cohort_geo[, nursing_home := NA_real_]
-  cohort_nursing <- retrieve_past_info(
-    dt = cohort_geo,
-    dictionary = nursing_dt,
-    id_name = id_name,
-    date_name = "visit_date",
-    var_name = "nursing_home",
-    lookback_months = Inf,
-    fill_with_zero = TRUE # set remaining NA to zero
-  )
+  ## 1.11 Outcomes: death, CV death, MI, stroke, KRT, MACE ---------------------
+  # for every outcome and window: event indicator (event_<outcome>_<window>),
+  # event date (event_dt_...) and time to event or censoring in days
+  # (time2event_...)
   
-  ################################################################################
-  ### Calendar year
-  ################################################################################
-  cohort_year <- cohort_nursing[, calendar_year := year(as.IDate(visit_date))]
-  
-  ################################################################################
-  ### Primary outcome all-cause mortality
-  ################################################################################
-  # Prepare datasets
+  ### Data sets with the event dates -------------------------------------------
   # All-cause death
-  death_dt <- cohort_year[, c(id_name, "DODSDAT"), with = FALSE][, unique(.SD)]
+  death_dt <- cohort_year[, c(id_name,
+                              "DODSDAT"), 
+                          with = FALSE][, unique(.SD)]
   
   # CV death
-  cv_death_dt <- merged_ckd[, c(id_name, "DODSDAT", "ULORSAK"), with = FALSE][, unique(.SD)]
+  cv_death_dt <- merged_ckd[, c(id_name,
+                                "DODSDAT", 
+                                "ULORSAK"), 
+                            with = FALSE][, unique(.SD)]
   
   # MI and Stroke
-  mi_stroke_dt <- merge(inpatient, death_dt, by = id_name, all.x = TRUE)
+  mi_stroke_dt <- merge(snr_inpatient, 
+                        death_dt, 
+                        by = id_name, 
+                        all.x = TRUE)
   
   # KRT date
-  krt_dt <- merged_ckd[, c(id_name, "krt_startdate", "krt_modality"), with = FALSE][, unique(.SD)]
+  krt_dt <- merged_ckd[, c(id_name, 
+                           "krt_startdate",
+                           "krt_modality"), 
+                       with = FALSE][, unique(.SD)]
   
+  ### Outcome definitions ------------------------------------------------------
   # Define outcomes
   outcomes_list <- list(
     # All-cause death: uses DODSDAT from cohort
     death = list(
-      # dataset with all-cause death dates
       dataset = death_dt,
-      # column with date of death
       date_col = "DODSDAT",
-      # no code column needed
       code_col = NULL,
-      # no ICD filtering
       codes = NULL
     ),
     
-    # Cardiovascular death: uses DODSDAT and ULORSAK from merged CKD dataset
+    # Cardiovascular death: underlying cause of death ICD-10 I
     cvdeath = list(
-      # dataset with cause-specific death
       dataset = cv_death_dt,
-      # date of death
       date_col = "DODSDAT",
-      # ICD code column for cause of death
       code_col = "ULORSAK",
-      # pattern to select cardiovascular deaths
       codes = "^I"
     ),
     
-    # Myocardial infarction (MI): ICD codes I21, I22, I23 from inpatient dataset
+    # Myocardial infarction: main inpatient diagnosis I21-I23
     mi = list(
-      # inpatient dataset filtered for cohort
       dataset = mi_stroke_dt,
-      # date of diagnoses registration
       date_col = "INDATUMA",
-      # diagnosis code column
       code_col = "HDIA",
-      # ICD codes for MI
       codes = "^I21|^I22|^I23"
     ),
     
-    # Stroke: ICD codes I60-I64 from inpatient dataset
+    # Stroke: main inpatient diagnosis I60-I64
     stroke = list(
-      # inpatient dataset filtered for cohort
       dataset = mi_stroke_dt,
-      # date of diagnoses registration
       date_col = "INDATUMA",
-      # diagnosis code column
       code_col = "HDIA",
-      # ICD codes for stroke
       codes = "^I60|^I61|^I62|^I63|^I64"
     ),
     
     # KRT: uses krt_startdate
     KRT = list(
-      # dataset with all-cause death dates
       dataset = krt_dt,
-      # column with date of death
       date_col = "krt_startdate",
-      # no code column needed
       code_col = NULL,
-      # no ICD filtering
       codes = NULL,
-      # add other columns
-      extra_cols = "krt_modality"
+      extra_cols = "krt_modality"  # also keep the modality
     )
   )
   
-  # Define windows
-  windows <- list("1y" = 1,
-                  "2y" = 2,
-                  "inf" = 100)
+  # Define windows: 1 year, every time horizon, and unlimited follow-up
+  windows <- c(list("1y" = 1), 
+               setNames(as.list(horizons), paste0(horizons, "y")), 
+               list("inf" = 100))
   
   # add outcomes to cohort_dt
   cohort_outcomes <- add_multiple_outcomes(
@@ -597,12 +625,14 @@ for (cohort_name in c("cohort", "elig_cohort")) {
     outcomes_list = outcomes_list
   )
   
+  ### Derived outcomes: non-CV death and MACE ----------------------------------
   # add non-CV death and MACE outcomes
   for (window in names(windows)) {
     # Non-CV death: death event but not CV death
     cohort_outcomes[, paste0("noncvdeath_", window) :=
                       fifelse(get(paste0("event_death_", window)) == 1 &
-                                get(paste0("event_cvdeath_", window)) == 0, 1L, 0L)]
+                                get(paste0("event_cvdeath_", window)) == 0, 
+                              1L, 0L)]
     
     # MACE: composite of CV death, MI, Stroke
     # Event indicator columns
@@ -620,171 +650,237 @@ for (cohort_name in c("cohort", "elig_cohort")) {
     )
     
     # Compute MACE indicator: 1 if any of the components occurred
-    cohort_outcomes[, paste0("event_mace_", window) := do.call(pmax, c(.SD, na.rm = TRUE)), .SDcols = mace_events]
+    cohort_outcomes[, paste0("event_mace_", window) :=
+                      do.call(pmax, c(.SD, na.rm = TRUE)), 
+                    .SDcols = mace_events]
     
     # Compute MACE date: earliest date among components
-    cohort_outcomes[, paste0("event_dt_mace_", window) := do.call(pmin, c(.SD, na.rm = TRUE)), .SDcols = mace_dates]
+    cohort_outcomes[, paste0("event_dt_mace_", window) :=
+                      do.call(pmin, c(.SD, na.rm = TRUE)), 
+                    .SDcols = mace_dates]
     
     # Compute time to MACE from visit date
     cohort_outcomes[, paste0("time2event_mace_", window) :=
-                      as.numeric(get(paste0("event_dt_mace_", window)) - visit_date)]
+                      as.numeric(get(paste0("event_dt_mace_", window)) -
+                                   visit_date)]
   }
   
-  # ---- follow-up end date for the 2-year window ----
-  # defined here (rather than locally inside the hospitalization/KRT
-  # derivation below) so it's also carried into cohort_final/baseline,
-  # available for every patient - including those with no hospitalizations
-  # at all, who never appear in long_cohort_hosp/long_cohort_krt
-  cohort_outcomes[, followup_end := as.IDate(visit_date + time2event_death_2y)]
+  ### Follow-up end per time horizon -------------------------------------------
+  # follow-up end per time horizon (followup_end_2y, followup_end_5y), kept for
+  # every patient (also those without hospitalizations); 03 takes the one of the
+  # chosen horizon
+  for (h in horizons) {
+    cohort_outcomes[, paste0("followup_end_", h, "y") :=
+                      as.IDate(visit_date +
+                                 get(paste0("time2event_death_", h, "y")))]
+  }
   
-  ################################################################################
-  ### Secondary outcome hospitalization
-  ################################################################################
-  if (cohort_name == "cohort") {
-    # ---- Build hospitalization table for cohort patients only ----
-    # Keep one row per unique (patient, start, stop) combination in case of
-    # exact duplicate records in the raw inpatient register.
-    raw_hosp_dt <- inpatient[LOPNR %in% working_cohort$LOPNR, .SD[1], 
-                             by = c(id_name,
-                                    "INDATUMA", 
-                                    "UTDATUMA")][, c(id_name,
-                                                     "INDATUMA",
-                                                     "UTDATUMA"), with = FALSE]
-    
-    # rename to more descriptive column names
-    setnames(raw_hosp_dt,
-             c("INDATUMA", "UTDATUMA"),
-             c("hosp_start", "hosp_stop"))
-    
-    # ---- Attach visit_date (treatment decision date) to each hospitalization ----
-    # Inner join: only hospitalizations for patients that are in cohort are kept.
-    hosp_sub <- raw_hosp_dt[cohort_outcomes[, .(LOPNR,
-                                                visit_date,
-                                                trt,
-                                                time2event_death_2y,
-                                                DODSDAT,
-                                                followup_end)], on = "LOPNR", nomatch = 0]
-    
-    # ---- Keep only hospitalizations relevant to the post-visit period ----
-    # Two cases we want:
-    #   a) hospitalization starts strictly after visit_date
-    #   b) hospitalization is ongoing at visit_date (started before/at, ends at/after)
-    hosp_sub <- hosp_sub[hosp_start > visit_date |
-                           (hosp_start <= visit_date &
-                              hosp_stop >= visit_date)]
-    
-    # For hospitalizations ongoing at visit_date, truncate the start date to
-    # visit_date itself -- we only care about the part of the stay that happens
-    # from the treatment decision onward.
-    hosp_sub[hosp_start <= visit_date &
-               hosp_stop >= visit_date, 
-             hosp_start := visit_date]
-    
-    # ---- Restrict to 2-year follow-up window from visit_date ----
-    hosp_sub <- hosp_sub[hosp_start <= followup_end]              # drop stays starting after window
-    
-    # ---- Collapse overlapping/touching hospitalizations into single episodes ----
-    # Patients can be registered at multiple departments during overlapping (or
-    # even touching) periods. We merge these into one continuous "episode" of
-    # hospitalization, using the classic sort + cumulative-max-end trick:
-    #   - sort by patient and start date
-    #   - track the running max hosp_stop seen so far (per patient)
-    #   - a new episode begins whenever a hospitalization's start date comes
-    #     strictly after that running max stop date (i.e. there's a real gap)
-    #   - touching stays (start == previous max stop) are NOT strictly after,
-    #     so they get merged into the same episode -- this is intentional
-    setorder(hosp_sub, LOPNR, hosp_start, hosp_stop)
-    
-    hosp_sub[, prev_max_stop := shift(cummax(as.numeric(hosp_stop)),
-                                      fill = -Inf), 
-             by = LOPNR]
-    
-    hosp_sub[, episode := cumsum(as.numeric(hosp_start) > prev_max_stop),
-             by = LOPNR]
-    
-    # collapse each episode into a single row spanning its full duration
-    setorder(hosp_sub, LOPNR, episode, hosp_stop)
-    merge_cols <- setdiff(names(hosp_sub),
-                          c("LOPNR", "episode", "hosp_start", "hosp_stop", "prev_max_stop"))
-    
-    long_cohort_hosp <- hosp_sub[, c(list(hosp_start = min(hosp_start),
-                                          hosp_stop  = max(hosp_stop)),
-                                     lapply(.SD, function(x) x[.N])),
-                                 by = .(LOPNR, episode), .SDcols = merge_cols]
-    
-    long_cohort_hosp[, episode := NULL]
-    setnames(long_cohort_hosp, "visit_date", "decision_date")
-    setcolorder(
-      long_cohort_hosp,
-      c(
-        "LOPNR",
-        "decision_date",
-        "trt",
-        "hosp_start",
-        "hosp_stop",
-        "DODSDAT",
-        "followup_end",
-        "time2event_death_2y"
+  ## 1.12 Hospitalization and KRT tables (analysis cohort only) ----------------
+  # long tables with one row per hospitalization episode and one row per KRT
+  # modality period during follow-up; used to compute home time in 07
+  # (one set of hospitalization + KRT tables per time horizon)
+  # Only built for the analysis cohort (not for the other cohorts this function
+  # runs on). Per horizon h (2 and 5 years) the loop:
+  #   1. sets a temporary column followup_end = followup_end_<h>y (death or end
+  #      of horizon)
+  #   2. builds long_cohort_hosp: one row per hospital episode between
+  #      visit_date and followup_end
+  #   3. builds long_cohort_krt: one row per KRT modality period between
+  #      visit_date and followup_end
+  #   4. saves both to long_cohort_hosp_krt_<h>y.Rdata and drops the temporary
+  #      followup_end
+  # The loop runs over all horizons (not only horizon_yrs from Run all.R), so
+  # the horizon-specific names are built here from h.
+  if (cohort_name == "cohort")
+    for (h in horizons) {
+      # name of the time-to-death column for this horizon (days from visit_date
+      # to death or censoring), carried into the hospitalization table
+      time2death_var <- paste0("time2event_death_", h, "y")
+      # temporary generic column, so the steps below can refer to followup_end
+      # without the horizon suffix
+      cohort_outcomes[, followup_end := get(paste0("followup_end_", h, "y"))]
+      
+      ### Hospitalization table ------------------------------------------------
+      # Step 1: raw hospital stays of cohort patients.
+      # Keep one row per unique (patient, start, stop) combination in case of
+      # exact duplicate records in the raw snr_inpatient register.
+      raw_hosp_dt <- snr_inpatient[LOPNR %in% working_cohort$LOPNR, .SD[1], 
+                                   by = c(id_name,
+                                          "INDATUMA",
+                                          "UTDATUMA")][, c(id_name, 
+                                                           "INDATUMA", 
+                                                           "UTDATUMA"),
+                                                       with = FALSE]
+      
+      # rename to more descriptive column names
+      setnames(raw_hosp_dt,
+               c("INDATUMA", "UTDATUMA"),
+               c("hosp_start", "hosp_stop"))
+      
+      # Step 2: attach patient information (visit_date = treatment decision
+      # date, treatment arm, time to death, death date, follow-up end) to each
+      # stay. Inner join (nomatch = 0): only stays of patients in
+      # cohort_outcomes are kept.
+      hosp_sub <- raw_hosp_dt[cohort_outcomes[, c(id_name,
+                                                  "visit_date",
+                                                  "trt",
+                                                  time2death_var,
+                                                  "DODSDAT",
+                                                  "followup_end"),
+                                              with = FALSE], 
+                              on = id_name, 
+                              nomatch = 0]
+      
+      # Step 3: keep only stays that fall (partly) in follow-up.
+      # keep hospitalizations that start after visit_date or are ongoing on it
+      # (stays that ended before visit_date are dropped)
+      hosp_sub <- hosp_sub[hosp_start > visit_date |
+                             (hosp_start <= visit_date &
+                                hosp_stop >= visit_date)]
+      
+      # stays ongoing at visit_date are cut so they start at visit_date
+      # (only the part during follow-up counts)
+      hosp_sub[hosp_start <= visit_date &
+                 hosp_stop >= visit_date, hosp_start := visit_date]
+      
+      # restrict to the follow-up window (time horizon) from visit_date
+      # (stays may still end after followup_end; they are not cut here)
+      # drop stays starting after window
+      hosp_sub <- hosp_sub[hosp_start <= followup_end]
+      
+      # Step 4: merge overlapping or touching stays (e.g. several departments)
+      # into one episode: a new episode starts only when a stay starts after the
+      # running maximum stop date
+      setorder(hosp_sub, LOPNR, hosp_start, hosp_stop)
+      
+      # latest stop date of all earlier stays of the same patient (-Inf for the
+      # first stay)
+      hosp_sub[, prev_max_stop := shift(cummax(as.numeric(hosp_stop)),
+                                        fill = -Inf), 
+               by = LOPNR]
+      
+      # episode number: goes up by 1 each time a stay starts after all earlier
+      # stays have ended
+      hosp_sub[, episode := cumsum(as.numeric(hosp_start) > prev_max_stop),
+               by = LOPNR]
+      
+      # Step 5: collapse each episode into a single row spanning its full
+      # duration (earliest start, latest stop); the other columns are
+      # patient-level, so the value of the last row of the episode is taken
+      setorder(hosp_sub, LOPNR, episode, hosp_stop)
+      merge_cols <- setdiff(
+        names(hosp_sub),
+        c(
+          id_name,
+          "episode",
+          "hosp_start",
+          "hosp_stop",
+          "prev_max_stop"
+        )
       )
-    )
-    
-    # ---- Build KRT (dialysis) modality periods per patient ----
-    # snr_rrt can have multiple KRT rows per patient (e.g. a PD -> HD switch).
-    # Keep all of them instead of just the first, and turn them into periods:
-    # each modality holds from its own event_date until the NEXT switch.
-    # Patients with no dialysis at all have no rows here, so they'll simply
-    # get NA (never dialysis) when joined onto hosp_sub below.
-    raw_krt_dt <- unique(snr_rrt_long[LOPNR %in% working_cohort$LOPNR &
-                                        !is.na(krt_startdate) &
-                                        !is.na(krt_modality),
-                                      c(id_name, "event_date", "krt_modality", "krt_startdate"), with = FALSE])
-    
-    # Assume untraced patients (N=4) stay on their initial KRT modality
-    long_cohort_krt <- raw_krt_dt[krt_modality != "UNTRACED"]
-    
-    # --- Select only those that start before follow-up end --------------------
-    long_cohort_krt <- unique(cohort_outcomes[, .(LOPNR, followup_end)])[long_cohort_krt, on = "LOPNR"]
-    long_cohort_krt <- long_cohort_krt[event_date <= followup_end]
-    
-    # if previous modality is same, do not register new modality - sorted
-    # on event_date (not krt_startdate, which need not vary per switch),
-    # matching the column krt_start/krt_stop are built from below
-    setorder(long_cohort_krt, LOPNR, event_date)
-    long_cohort_krt[, prev_mod := shift(krt_modality, type = "lag"), by = LOPNR]
-    long_cohort_krt <- long_cohort_krt[is.na(prev_mod) | prev_mod != krt_modality]
-    long_cohort_krt[, prev_mod := NULL]
-    
-    # --- Start of KRT ---------------------------------------------------------
-    long_cohort_krt <- long_cohort_krt[, krt_start := event_date]
-    
-    # --- End of KRT -----------------------------------------------------------
-    long_cohort_krt[, krt_stop := shift(event_date, type = "lead"), by = LOPNR]
-    long_cohort_krt[is.na(krt_stop), krt_stop := followup_end]
-    
-    # --- RECOVERED ------------------------------------------------------------
-    long_cohort_krt <- long_cohort_krt[krt_modality != "RECOVERED"]
-    
-    # save the long-format hospitalization + KRT tables for later use
-    # (multi-state modeling of home/hospital/death transitions, PART 12)
-    save(long_cohort_hosp, long_cohort_krt, file = "Data/long_cohort_hosp_krt.Rdata")
-  }
+      long_cohort_hosp <- hosp_sub[, c(list(
+        hosp_start = min(hosp_start),
+        hosp_stop  = max(hosp_stop)
+      ),
+      lapply(.SD, function(x)
+        return(x[.N]))), by = .(LOPNR, episode), .SDcols = merge_cols]
+      
+      # Step 6: tidy up: drop the helper episode number, rename visit_date to
+      # decision_date and put the columns in a fixed order
+      long_cohort_hosp[, episode := NULL]
+      setnames(long_cohort_hosp, "visit_date", "decision_date")
+      setcolorder(
+        long_cohort_hosp,
+        c(
+          id_name,
+          "decision_date",
+          "trt",
+          "hosp_start",
+          "hosp_stop",
+          "DODSDAT",
+          "followup_end",
+          time2death_var
+        )
+      )
+      
+      ### KRT modality table ---------------------------------------------------
+      # KRT modality periods: every KRT row (e.g. PD -> HD switch) holds from
+      # its event_date until the next switch; patients without dialysis have no
+      # rows Step 1: all KRT records (date, modality, KRT start date) of cohort
+      # patients, without records that miss a KRT start date or modality; exact
+      # duplicates removed
+      raw_krt_dt <- unique(snr_rrt_long[LOPNR %in% working_cohort$LOPNR &
+                                          !is.na(krt_startdate) &
+                                          !is.na(krt_modality), 
+                                        c(id_name, 
+                                          "event_date", 
+                                          "krt_modality", 
+                                          "krt_startdate"), 
+                                        with = FALSE])
+      
+      # Step 2: drop UNTRACED records: untraced patients (N=4) are assumed to
+      # stay on their last known KRT modality
+      long_cohort_krt <- raw_krt_dt[krt_modality != "UNTRACED"]
+      
+      # Step 3: add each patient's followup_end and keep only records dated on
+      # or before it
+      long_cohort_krt <- unique(cohort_outcomes[, .(LOPNR, 
+                                                    followup_end)])[long_cohort_krt,
+                                                                    on = id_name]
+      long_cohort_krt <- long_cohort_krt[event_date <= followup_end]
+      
+      # Step 4: drop rows that repeat the previous modality (sorted on
+      # event_date), so that each row marks a real change of modality
+      setorder(long_cohort_krt, LOPNR, event_date)
+      long_cohort_krt[, prev_mod := shift(krt_modality, type = "lag"), 
+                      by = LOPNR]
+      long_cohort_krt <- long_cohort_krt[is.na(prev_mod) |
+                                           prev_mod != krt_modality]
+      long_cohort_krt[, prev_mod := NULL]
+      
+      # Step 5: turn each change into a period [krt_start, krt_stop]
+      # start of the period: the date of the change
+      long_cohort_krt <- long_cohort_krt[, krt_start := event_date]
+      
+      # end of the period: the start of the next modality, or followup_end for
+      # the last period
+      long_cohort_krt[, krt_stop := shift(event_date, type = "lead"), 
+                      by = LOPNR]
+      long_cohort_krt[is.na(krt_stop), krt_stop := followup_end]
+      
+      # Step 6: drop RECOVERED periods: kidney function recovered, so no KRT
+      # during these periods (they were kept until now so that they end the
+      # preceding KRT period)
+      long_cohort_krt <- long_cohort_krt[krt_modality != "RECOVERED"]
+      
+      ### Save -----------------------------------------------------------------
+      # save the long-format hospitalization + KRT tables for later use
+      # (multi-state modeling of home/hospital/death transitions, PART 12)
+      save(long_cohort_hosp,
+           long_cohort_krt,
+           file = file.path(data_path, paste0(
+             "long_cohort_hosp_krt_", h, "y.Rdata"
+           )))
+      
+      # the horizon-specific followup_end is only kept in the tables above
+      cohort_outcomes[, followup_end := NULL]
+    }
   
-  ################################################################################
-  ### Categorize some covariates
-  ################################################################################
+  ## 1.13 Categorized covariates and save --------------------------------------
   # Categorize and set factors for all variables in one call
   cohort_final <- cohort_outcomes[, `:=`(
     age_cat = cut(
       age,
       breaks = c(0, 70, 75, 80, 10000),
-      labels = c("65-69", "70-74", "75-79", ">=80"),
+      labels = c("65-69", "70-74", "75-79", "≥80"),
       right = FALSE
     ),
     
     Davies_score_cat = factor(cut(
       Davies_score,
       breaks = c(0, 2, 4, 10),
-      labels = c("<2", "2-4", ">4"),
+      labels = c("<2", "2-3", "≥4"),
+      # breaks 0, 2, 4 with right = FALSE
       right = FALSE
     )),
     
@@ -804,25 +900,25 @@ for (cohort_name in c("cohort", "elig_cohort")) {
     sbp_cat = factor(cut(
       sbp,
       breaks = c(0, 120, 140, 160, 1000),
-      labels = c("<120", "120-139", "140-159", ">160"),
+      labels = c("<120", "120-139", "140-159", "≥160"),
       right = FALSE
     )),
     
     dbp_cat = factor(cut(
       dbp,
       breaks = c(0, 80, 90, 100, 1000),
-      labels = c("<80", "80-89", "90-99", ">100"),
+      labels = c("<80", "80-89", "90-99", "≥100"),
       right = FALSE
     )),
     
     calendar_year_cat = factor(cut(
       calendar_year,
       breaks = c(0, 2013, 2018, 10000),
-      labels = c("2007-2012", "2013-2017", "2018-2021"),
+      labels = c("2007-2012", "2013-2017", "2018-2024"),
       right = FALSE
     )),
-    
     female = factor(female),
+    male = factor(male),
     cancer = factor(cancer),
     ihd = factor(ihd),
     pvd = factor(pvd),
@@ -860,8 +956,12 @@ for (cohort_name in c("cohort", "elig_cohort")) {
     region = factor(region)
   )]
   
+  # check missings
+  print(sort(colSums(is.na(cohort))))
+  
   # save cohort
-  save(cohort_final, file = file.path(paste0(
-    "Data/analysis_data_", cohort_name, "_new.Rdata"
+  # (one file for all time horizons)
+  save(cohort_final, file = file.path(data_path, paste0(
+    "analysis_data_", cohort_name, ".Rdata"
   )))
 }

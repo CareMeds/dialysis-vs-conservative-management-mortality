@@ -1,267 +1,372 @@
 ################################################################################
-### Decision for dialysis versus conservative management
-### PART 4 - Descriptive statistics
+#                                                                              #
+#   Decision for dialysis versus conservative management                       #
+#   PART 4 - Descriptive statistics                                            #
+#                                                                              #
+################################################################################
+#
+#  Purpose  Describes the cohort: time until dialysis, baseline tables (before
+#           and after weighting), covariate balance (love plots) and counts
+#           for the text (treatment switches, dialysis starts, transplants).
+#  Input    cohort_with_weights_<h>y.Rdata (03), merged_ckd.Rdata (00)
+#  Output   Table 1, eTables 2, 10 and 13, eFigures 5, 6 and 11,
+#           descriptive numbers for Main/Statistics_text.xlsx (written in 12)
+#
+#  Sections
+#    0. Set-up
+#    1. Time until dialysis (eFigure 6)
+#    2. Baseline tables: set-up
+#    3. Balance: decision registered versus all eligible (eFigure 11)
+#    4. Baseline tables (Table 1, eTables 2, 10 and 13)
+#    5. Balance before and after IPTW (eFigure 5)
+#    6. Kidney transplantation during follow-up
+#    7. Treatment switches and numbers for the text
+#
 ################################################################################
 
-# set-up
-rm(list = ls(all.names = TRUE))
-knitr::opts_knit$set(root.dir = "P:/SCREAM2/SCREAM2_Research/Carolien Maas/")
+#==============================================================================#
+# 0. Set-up --------------------------------------------------------------------
+#==============================================================================#
+
+# remove history (keep the settings defined in Run all.R)
+rm(list = setdiff(
+  ls(all.names = TRUE),
+  c(
+    "horizon_yrs",
+    "horizon_days",
+    "days_per_month",
+    "outcome_var",
+    "time2outcome_var",
+    "n_bootstraps",
+    "data_path",
+    "results_path",
+    "fast_run_scripts",
+    "start_date",
+    "end_date",
+    "id_name"
+  )
+))
 set.seed(1)
-setwd(
-  "P:/SCREAM2/SCREAM2_Research/Carolien Maas/Project Dialysis versus Conservative Management/"
-)
-results_path <- "P:/SCREAM2/SCREAM2_Research/Carolien Maas/Project Dialysis versus Conservative Management/Results/"
 
 # load libraries
 library(patchwork) # combine figures
 library(data.table)
 
 # load functions
+source("Code/utils/data_preparation.R")
+source("Code/utils/formatting.R")
+source("Code/utils/weighting.R")
+source("Code/utils/saved_results.R")
 source("Code/utils/plots.R")
 source("Code/utils/tables.R")
-source("Code/utils/data_manipulation.R")
 
 # load data
-load("Data/cohort_with_weights.Rdata")
-load("Data/merged_ckd.Rdata")
+load(file.path(
+  data_path,
+  paste0("cohort_with_weights_", horizon_yrs, "y.Rdata")
+))
+load(file.path(data_path, "merged_ckd.Rdata"))
 
-# set time horizon
-horizon <- 2 * 365
+# SMDs and love plots without male (it repeats female)
+smd_vars <- setdiff(listvar, "male")
 
-################################################################################
-### Histogram for time until dialysis ##########################################
-################################################################################
-id_name <- "LOPNR"
-dia_dt <- merged_ckd[!is.na(krt_startdate) &
-                       !is.na(krt_modality) &
-                       krt_modality != "TX", c(id_name, "krt_startdate", "krt_modality"), with = FALSE][, unique(.SD)]
+#==============================================================================#
+# 1. Time until dialysis (eFigure 6) -------------------------------------------
+#==============================================================================#
+# first dialysis start (any modality except transplantation) of every patient in
+# the cohort
+dialysis_start_dt <- merged_ckd[!is.na(krt_startdate) &
+                                  !is.na(krt_modality) &
+                                  krt_modality != "TX", c(id_name, 
+                                                          "krt_startdate",
+                                                          "krt_modality"),
+                                with = FALSE][, unique(.SD)]
 
 # merge with cohort
-time_to_dia_dt <- merge(baseline, dia_dt, by = id_name, all.x = TRUE)
+time_to_dialysis_dt <- merge(baseline,
+                             dialysis_start_dt, 
+                             by = id_name, 
+                             all.x = TRUE)
 
 # compute time to dialysis
-time_to_dia_dt[, `:=`(
-  time_until_dialysis = lubridate::time_length(lubridate::interval(visit_date, krt_startdate), "years"),
-  time_until_dialysis_days = lubridate::time_length(lubridate::interval(visit_date, krt_startdate), "days"),
+time_to_dialysis_dt[, `:=`(
+  time_until_dialysis = lubridate::time_length(lubridate::interval(visit_date, 
+                                                                   krt_startdate),
+                                               "years"),
+  time_until_dialysis_days = lubridate::time_length(lubridate::interval(visit_date, 
+                                                                        krt_startdate),
+                                                    "days"),
   time_until_HD = fifelse(
     krt_modality == "HD",
-    lubridate::time_length(lubridate::interval(visit_date, krt_startdate), "years"),
+    lubridate::time_length(lubridate::interval(visit_date, 
+                                               krt_startdate), "years"),
     NA
   ),
   time_until_PD = fifelse(
     krt_modality == "PD",
-    lubridate::time_length(lubridate::interval(visit_date, krt_startdate), "years"),
+    lubridate::time_length(lubridate::interval(visit_date, 
+                                               krt_startdate), "years"),
     NA
   )
 )]
 
 # one row per patient with the first dialysis start and its modality
-first_dia_dt <- time_to_dia_dt[, {
-  i <- if (all(is.na(time_until_dialysis_days))) NA_integer_ else which.min(time_until_dialysis_days)
+first_dialysis_dt <- time_to_dialysis_dt[, {
+  first_row <- if (all(is.na(time_until_dialysis_days)))
+    NA_integer_
+  else
+    which.min(time_until_dialysis_days)
   .(
     trt                 = trt[1],
-    event_death_2y      = event_death_2y[1],
-    time2event_death_2y = time2event_death_2y[1],
-    first_dia_days      = time_until_dialysis_days[i],
-    first_dia_years     = time_until_dialysis[i],
-    first_modality      = krt_modality[i]
+    first_dia_days      = time_until_dialysis_days[first_row],
+    first_dia_years     = time_until_dialysis[first_row],
+    first_modality      = krt_modality[first_row],
+    # mutually exclusive status at the time horizon
+    status_horizon      = fcase(
+      (
+        time_until_dialysis_days[first_row] <= horizon_days &
+          time_until_dialysis_days[first_row] <= get(time2outcome_var)[1]
+      ) %in%
+        TRUE,
+      "started dialysis",
+      get(outcome_var)[1] %in% 1,
+      "died before dialysis",
+      default = "no dialysis, alive/censored"
+    )
   )
 }, by = id_name]
 
-# mutually exclusive 2-year status per patient
-first_dia_dt[, status_2y := fcase(
-  (first_dia_days <= horizon & first_dia_days <= time2event_death_2y) %in% TRUE, "started dialysis",
-  event_death_2y %in% 1, "died before dialysis",
-  default = "no dialysis, alive/censored"
-)]
-
 # death over the full follow-up (eFigure 6 footnote)
-first_dia_dt[baseline, died_ever := !is.na(DODSDAT), on = id_name]
+first_dialysis_dt[baseline, died_ever := !is.na(DODSDAT), on = id_name]
 
 # first start per patient, overall and per modality
-dialysis_df <- time_to_dia_dt[trt == 1]
-dialysis_long <- rbind(
-  first_dia_dt[trt == 1 & !is.na(first_dia_years), .(LOPNR, type = "All Dialysis", time_years = first_dia_years)],
-  dialysis_df[!is.na(time_until_HD), .(type = "Hemodialysis", time_years = min(time_until_HD)), by = LOPNR],
-  dialysis_df[!is.na(time_until_PD), .(type = "Peritoneal Dialysis", time_years = min(time_until_PD)), by = LOPNR]
-)[is.finite(time_years)]
+dialysis_arm_dt <- time_to_dialysis_dt[trt == 1]
+time_to_dialysis_long <- rbind(first_dialysis_dt[trt == 1 &
+                                                   !is.na(first_dia_years),
+                                                 .(LOPNR, 
+                                                   type = "All Dialysis", 
+                                                   time_years = first_dia_years)],
+                               dialysis_arm_dt[!is.na(time_until_HD),
+                                               .(type = "Hemodialysis",
+                                                 time_years = min(time_until_HD)), 
+                                               by = LOPNR], 
+                               dialysis_arm_dt[!is.na(time_until_PD), 
+                                               .(type = "Peritoneal Dialysis",
+                                                 time_years = min(time_until_PD)), 
+                                               by = LOPNR])[is.finite(time_years)]
 
-# histogram
-time_hist <- ggplot2::ggplot(dialysis_long, ggplot2::aes(x = time_years, fill = type)) +
-  ggplot2::geom_histogram(
-    alpha = 0.6,
-    binwidth = 1 / 12,
-    boundary = 0,
-    color = "white",
-    linewidth = 0.1
-  ) +
-  ggplot2::facet_wrap(~ type) +
-  ggplot2::scale_x_continuous(breaks = seq(0, max(dialysis_long$time_years, na.rm = TRUE), by = 1)) +
-  ggplot2::scale_fill_brewer(palette = "Set1") +
-  ggplot2::theme_minimal(base_size = 18) +
-  ggplot2::theme(
-    legend.position = "none",
-    panel.grid = ggplot2::element_blank(),
-    plot.tag = ggplot2::element_text(face = "bold"),
-    plot.title = ggplot2::element_text(hjust = 0.5)
-  ) +
-  ggplot2::labs(x = "Years", y = "Count", title = "Time until dialysis") +
-  ggplot2::labs(tag = "A")
-time_hist_zoomed <- time_hist +
-  ggplot2::scale_x_continuous(
-    limit = c(0, 2),
-    breaks = seq(0, 2, 0.5),
-    labels = c(0, 6, 12, 18, 24)
-  ) +
-  ggplot2::labs(tag = "B", title = "Time until dialysis, zoomed in on first two years", x = "Months") +
-  ggplot2::theme(
-    plot.tag = ggplot2::element_text(face = "bold"),
-    plot.title = ggplot2::element_text(hjust = 0.5)
-  )
-
+## Histogram -------------------------------------------------------------------
+# panel A: full follow-up; panel B: zoomed in on the time horizon
 # suppress warnings produced by zoomed histogram
 suppressWarnings(
   ggplot2::ggsave(
-    plot = time_hist / time_hist_zoomed,
-    filename = paste0(results_path, "Supplemental/Figure_S_time_until_dialysis_hist.png"),
+    plot = create_time_to_dialysis_histogram(time_to_dialysis_long = time_to_dialysis_long,
+                                             horizon_yrs = horizon_yrs),
+    filename = paste0(results_path, "Supplemental/eFigure_6_time_to_dialysis.png"),
     width = 10,
     height = 8,
     dpi = 300
   )
 )
 
-################################################################################
-### Baseline characteristics for full eligibility cohort and cohort after weighting
-################################################################################
+#==============================================================================#
+# 2. Baseline tables: set-up ---------------------------------------------------
+#==============================================================================#
 registered_label <- "Decision registered"
 not_registered_label <- "Decision not registered"
 
-# row labels per table section; section sizes are derived from this list
+# row labels per table section (JAMA style, as Table 1); section sizes are
+# derived from these lists. An unnamed section gets no header row. The rows
+# follow listvar (full tables) and listvar_main (Table 1); a categorical
+# variable with more than two levels is a row followed by one row per level
 row_label_sections <- list(
-  "Demographics" = c(
-    "Number of individuals",
-    "Age (years) [median, IQR]",
-    "Age in categories (%)",
+  c(
+    "Participants, No.",
+    "Age, median (IQR), y",
+    "Age category, y",
     "65-69",
     "70-74",
     "75-79",
-    ">=80",
-    "Female (%)",
-    "Davies comorbidity score [median, IQR]",
-    "Davies comorbidity score category (%)",
+    "≥80"
+  ),
+  "Sex" = c(
+    "Female",
+    "Male"
+  ),
+  c(
+    "Davies comorbidity score, median (IQR)",
+    "Davies comorbidity score category",
     "<2",
-    "2-4",
-    ">4",
-    "Region (%)",
+    "2-3",
+    "≥4",
+    "Region",
     "Örebro/Uppsala",
     "Other regions",
     "Södra",
     "Stockholm",
     "Västra",
-    "Clinic level (%)",
+    "Clinic level",
     "Local",
     "Regional",
     "Academic",
-    "Calendar year in categories (%)",
+    "Calendar year",
     "2007-2012",
     "2013-2017",
-    "2018-2021"
+    "2018-2024"
   ),
-  "Clinical and laboratory measurements" = c(
-    "eGFR (ml/min/1.73 m2) [median, IQR]",
-    "eGFR in categories (%)",
+  "eGFR measures" = c(
+    "eGFR, mL/min/1.73 m², median (IQR)",
+    "eGFR category",
     "<10",
     "10-14",
-    "15-20",
-    "SBP (mmHg) [mean, SD]",
-    "SBP in categories (%)",
+    "15-20"
+  ),
+  "Clinical and laboratory measures" = c(
+    "Systolic blood pressure, mean (SD), mm Hg",
+    "Systolic blood pressure category, mm Hg",
     "<120",
     "120-139",
     "140-159",
-    ">160",
-    "DBP (mmHg) [mean, SD]",
-    "DBP in categories (%)",
+    "≥160",
+    "Diastolic blood pressure, mean (SD), mm Hg",
+    "Diastolic blood pressure category, mm Hg",
     "<80",
     "80-89",
     "90-99",
-    ">100",
-    "Total calcium (mmol/L) [mean, SD]",
-    "Phosphorus (mmol/L) [mean, SD]",
-    "Albumin (g/L) [mean, SD]",
-    "Haemoglobin (mmol/L) [mean, SD]",
-    "C-reactive protein",
-    "Primary kidney disease (%)",
+    "≥100",
+    "Total calcium, mean (SD), mg/dL",
+    "Phosphorus, mean (SD), mg/dL",
+    "Albumin, mean (SD), g/dL",
+    "Hemoglobin, mean (SD), g/dL",
+    "C-reactive protein, median (IQR), mg/L",
+    "C-reactive protein not measured in the past year",
+    "Primary kidney disease",
     "Diabetic nephropathy",
-    "Hypertension",
+    "Hypertensive nephropathy",
     "Other"
   ),
-  "Comorbidities, n (%)" = c(
-    "Malignancy (%)",
-    "Ischemic heart disease (%)",
-    "Peripheral vascular disease (%)",
-    "Heart failure (%)",
-    "Diabetes mellitus (%)",
-    "Systemic collagen vascular disease (%)",
-    "COPD (%)",
-    "Cirrhosis (%)",
-    "Psychiatric illness (%)",
-    "Acute coronary syndrome (%)",
-    "Hypertension (%)",
-    "Valvular heart disease (%)",
-    "Other cerebrovascular disease (%)",
-    "Atrial fibrillation (%)",
-    "Other arrhythmias (%)",
-    "Other lung disease (%)",
-    "Venous thromboembolism (%)",
-    "Liver disease (%)",
-    "Fracture (%)",
-    "Acute kidney injury (%)"
+  "Comorbidities" = c(
+    "Malignant neoplasm",
+    "Ischemic heart disease",
+    "Peripheral vascular disease",
+    "Heart failure",
+    "Diabetes",
+    "Systemic collagen vascular disease",
+    "Chronic obstructive pulmonary disease",
+    "Cirrhosis",
+    "Psychiatric illness",
+    "Acute coronary syndrome",
+    "Hypertension",
+    "Valvular heart disease",
+    "Other cerebrovascular disease",
+    "Atrial fibrillation",
+    "Other arrhythmias",
+    "Other lung disease",
+    "Venous thromboembolism",
+    "Liver disease",
+    "Fracture",
+    "Acute kidney injury"
   ),
-  "Medications, n (%)" = c(
-    "Beta blockers (%)",
-    "Calcium channel blockers (%)",
-    "Diuretics (%)",
-    "Renin-angiotensin system inhibitors (%)",
-    "Lipid lowering agents (%)",
-    "Phosphate binder (%)",
-    "Erythropoietin stimulating agents (%)",
-    "Vitamin D (%)",
-    "Digoxin (%)",
-    "Vasodilator (%)",
-    "Antiplatelet agents (%)",
-    "Anticoagulants (%)",
-    "Iron (%)",
-    "No iron",
+  "Medications" = c(
+    "β-Blocker",
+    "Calcium channel blockers",
+    "Diuretics",
+    "Renin-angiotensin system inhibitors",
+    "Lipid-lowering agents",
+    "Phosphate binder",
+    "Erythropoietin-stimulating agents",
+    "Vitamin D",
+    "Digoxin",
+    "Vasodilator",
+    "Antiplatelet agents",
+    "Anticoagulants",
+    "Iron supplementation",
+    "None",
     "Intravenous",
-    "Per os",
-    "Hospitalizations in previous year [median, IQR]",
-    "Cardiovascular hospitalizations in previous year [median, IQR]",
-    "Education (%)"
+    "Oral"
+  ),
+  c(
+    "Hospitalizations in previous year, median (IQR)",
+    "Cardiovascular hospitalizations in previous year, median (IQR)",
+    "Education on treatment decision"
   )
 )
-row_labels <- unlist(row_label_sections, use.names = FALSE)
-section_sizes <- lengths(row_label_sections)
 
-# rows per section in the main table (listvar_main)
-section_sizes_main <- c(
-  "Demographics" = 4,                           # n, age, female, Davies_score
-  "Clinical and laboratory measurements" = 11,  # egfr2021, egfr_cat (+3), sbp, dbp, calcium_total, phosphate, albumin, hb
-  "Comorbidities, n (%)" = 8,                   # cancer, ihd, pvd, hf, dm, psycho, hyperten, aki
-  "Medications, n (%)" = 15                     # bblock..anticoag (9), iron_cat (+3), n_hospital, edu
+# Table 1 (listvar_main)
+row_label_sections_main <- list(
+  c(
+    "Participants, No.",
+    "Age, median (IQR), y"
+  ),
+  "Sex" = c(
+    "Female",
+    "Male"
+  ),
+  c(
+    "Davies comorbidity score, median (IQR)"
+  ),
+  "eGFR measures" = c(
+    "eGFR, mL/min/1.73 m², median (IQR)",
+    "eGFR category",
+    "<10",
+    "10-14",
+    "15-20"
+  ),
+  "Clinical and laboratory measures, mean (SD)" = c(
+    "Systolic blood pressure, mm Hg",
+    "Diastolic blood pressure, mm Hg",
+    "Total calcium, mg/dL",
+    "Phosphorus, mg/dL",
+    "Albumin, g/dL",
+    "Hemoglobin, g/dL"
+  ),
+  "Comorbidities" = c(
+    "Malignant neoplasm",
+    "Ischemic heart disease",
+    "Peripheral vascular disease",
+    "Heart failure",
+    "Diabetes",
+    "Psychiatric illness",
+    "Hypertension",
+    "Acute kidney injury"
+  ),
+  "Medications" = c(
+    "β-Blocker",
+    "Calcium channel blockers",
+    "Diuretics",
+    "Renin-angiotensin system inhibitors",
+    "Lipid-lowering agents",
+    "Phosphate binder",
+    "Erythropoietin-stimulating agents",
+    "Antiplatelet agents",
+    "Anticoagulants",
+    "Iron supplementation",
+    "None",
+    "Intravenous",
+    "Oral"
+  ),
+  c(
+    "Hospitalizations in previous year, median (IQR)",
+    "Education on treatment decision"
+  )
 )
 
 # sw_IPSW = 1 for patients without a registered decision
-idx <- match(elig_cohort$LOPNR, baseline$LOPNR)
-elig_cohort[, sw_IPSW := data.table::fifelse(is.na(idx), 1, baseline$sw_IPSW[idx])]
+baseline_row_of_elig <- match(elig_cohort$LOPNR, baseline$LOPNR)
+elig_cohort[, sw_IPSW := data.table::fifelse(is.na(baseline_row_of_elig), 1,
+                                             baseline$sw_IPSW[baseline_row_of_elig])]
 
-################################################################################
-### Balance statistics for full eligible cohort ################################
-################################################################################
+#==============================================================================#
+# 3. Balance: decision registered versus all eligible (eFigure 11) -------------
+#==============================================================================#
+# SMD of each covariate between the patients with a registered decision (S = 1)
+# and all eligible patients, before and after IPSW (transportability weights)
+
 # set colors
 manual_colors <- RColorBrewer::brewer.pal(n = 4, name = "Set1")
 
-# set names
-varnames <- c(
+# variable names in the love plots (same order as smd_vars)
+love_plot_labels <- c(
   "Age",
   "Age category",
   "Female",
@@ -281,6 +386,7 @@ varnames <- c(
   "Albumin",
   "Haemoglobin",
   "C-reactive protein",
+  "C-reactive protein not measured",
   "Primary kidney disease",
   "Malignancy",
   "Ischemic heart disease",
@@ -320,34 +426,66 @@ varnames <- c(
   "Education"
 )
 
-################################################################################
-# calculate SMD for those with a treatment decision versus all eligible patients
-################################################################################
-# encode factors
-elig_cohort_num <- encode_factors(
-  dt = elig_cohort,
-  catvar = catvar,
-  contvar = contvar,
-  expand = FALSE
-)
-means_all <- colMeans(elig_cohort_num[, ..listvar])
-sd_all <- apply(elig_cohort_num[, ..listvar], 2, sd)
+## SMDs ------------------------------------------------------------------------
+# the SMDs are computed from (weighted) means and SDs, which need numbers: the
+# factors made in 02 (and missing_crp, made in 03) are turned into 0/1 here, in
+# a numeric copy used only for the SMDs. This is not done in 02: the models and
+# tables need the factors, and catvar, contvar and the weights come from 03.
+# Columns: one per variable (love plot; a categorical variable with more than
+# two levels as its level number) and one 0/1 column per level of these
+# variables (eTable 13)
+level_cols <- setdiff(names(factors_to_numeric(dt = elig_cohort,
+                                               catvar = catvar,
+                                               contvar = contvar)),
+                      listvar)
+# per table row of eTable 13 (without the number of participants): the column
+# of the variable, or NA (no SMD) followed by its level columns
+row_cols <- unlist(lapply(listvar, function(v) {
+  if (nlevels(elig_cohort[[v]]) > 2) {
+    return(c(NA, paste0(v, "_", levels(elig_cohort[[v]]))))
+  }
+  return(v)
+}))
+smd_cols <- c(listvar, level_cols)
 
-# encode factors
-baseline_num <- encode_factors(
-  dt = baseline,
-  catvar = c(catvar, trt_var),
-  contvar = contvar,
-  expand = FALSE
+# eligible patients: means and SDs of the target population
+elig_cohort_num <- cbind(
+  factors_to_numeric(dt = elig_cohort, catvar = catvar, contvar = contvar,
+                     expand = FALSE),
+  factors_to_numeric(dt = elig_cohort, catvar = catvar, 
+                     contvar = contvar)[, ..level_cols]
 )
-means <- colMeans(baseline_num[, ..listvar])
-means_treated <- colMeans(baseline_num[trt == 1, ..listvar])
-means_untreated <- colMeans(baseline_num[trt == 0, ..listvar])
-wmeans <- apply(baseline_num[, ..listvar], 2, weighted.mean, w = as.numeric(baseline[, "sw_IPSW"][[1]]))
-wmeans_treated <- apply(baseline_num[trt == 1, ..listvar], 2, weighted.mean, w = as.numeric(baseline[trt ==
-                                                                                                       1, "sw_IPSW"][[1]]))
-wmeans_untreated <- apply(baseline_num[trt == 0, ..listvar], 2, weighted.mean, w = as.numeric(baseline[trt ==
-                                                                                                         0, "sw_IPSW"][[1]]))
+# na.rm: CRP can be missing (not required for eligibility); its SMD uses the
+# patients with a CRP
+means_all <- colMeans(elig_cohort_num[, ..smd_cols], na.rm = TRUE)
+sd_all <- apply(elig_cohort_num[, ..smd_cols], 2, sd, na.rm = TRUE)
+
+# patients with a decision: means before and after weighting (IPSW), overall and
+# per group
+baseline_num <- cbind(
+  factors_to_numeric(dt = baseline, catvar = c(catvar, trt_var), 
+                     contvar = contvar, expand = FALSE),
+  factors_to_numeric(dt = baseline, catvar = catvar, 
+                     contvar = contvar)[, ..level_cols]
+)
+means <- colMeans(baseline_num[, ..smd_cols], na.rm = TRUE)
+means_treated <- colMeans(baseline_num[trt == 1, ..smd_cols], na.rm = TRUE)
+means_untreated <- colMeans(baseline_num[trt == 0, ..smd_cols], na.rm = TRUE)
+wmeans <- apply(baseline_num[, ..smd_cols],
+                2,
+                weighted.mean,
+                w = as.numeric(baseline[, "sw_IPSW"][[1]]),
+                na.rm = TRUE)
+wmeans_treated <- apply(baseline_num[trt == 1, ..smd_cols],
+                        2,
+                        weighted.mean,
+                        w = as.numeric(baseline[trt == 1, "sw_IPSW"][[1]]),
+                        na.rm = TRUE)
+wmeans_untreated <- apply(baseline_num[trt == 0, ..smd_cols],
+                          2,
+                          weighted.mean,
+                          w = as.numeric(baseline[trt == 0, "sw_IPSW"][[1]]),
+                          na.rm = TRUE)
 
 # balance before weighting
 SMD_elig <- abs(means - means_all) / sd_all
@@ -359,34 +497,23 @@ SMD_elig_wt <- abs(wmeans - means_all) / sd_all
 SMD_elig_treated_wt <- abs(wmeans_treated - means_all) / sd_all
 SMD_elig_untreated_wt <- abs(wmeans_untreated - means_all) / sd_all
 
-# save table
+# save table (love plot: one SMD per variable, without male)
 SMD_eligs_dt <- data.frame(
-  SMD_elig = SMD_elig,
-  untreated_unweighted = SMD_elig_untreated,
-  treated_unweighted = SMD_elig_treated,
-  SMD_elig_IPSW = SMD_elig_wt,
-  untreated_weighted = SMD_elig_untreated_wt,
-  treated_weighted = SMD_elig_treated_wt
+  SMD_elig = SMD_elig[smd_vars],
+  untreated_unweighted = SMD_elig_untreated[smd_vars],
+  treated_unweighted = SMD_elig_treated[smd_vars],
+  SMD_elig_IPSW = SMD_elig_wt[smd_vars],
+  untreated_weighted = SMD_elig_untreated_wt[smd_vars],
+  treated_weighted = SMD_elig_treated_wt[smd_vars]
 )
+rownames(SMD_eligs_dt) <- love_plot_labels
 
-# category level rows, excluded so that one SMD is placed per variable
-category_level_labels <- c(
-  "65-69", "70-74", "75-79", ">=80",                              # age
-  "<2", "2-4", ">4",                                              # Davies score
-  "Örebro/Uppsala", "Other regions", "Södra", "Stockholm", "Västra", # region
-  "Local", "Regional", "Academic",                                # clinic level
-  "2007-2012", "2013-2017", "2018-2021",                          # calendar year
-  "<10", "10-14", "15-20",                                        # eGFR
-  "<120", "120-139", "140-159", ">160",                           # SBP
-  "<80", "80-89", "90-99", ">100",                                # DBP
-  "Diabetic nephropathy", "Hypertension", "Other",                # primary kidney disease
-  "No iron", "Intravenous", "Per os"                              # iron
-)
-row_names_without_levels <- setdiff(row_labels[-1], category_level_labels)
-rownames(SMD_eligs_dt) <- varnames
-
+## Love plot -------------------------------------------------------------------
+# without the CRP missingness indicator (kept in the tables)
+SMD_eligs_dt <- SMD_eligs_dt[rownames(SMD_eligs_dt) != "C-reactive protein not measured", ]
 # save plot
-SMD_eligs_dt <- SMD_eligs_dt[order(SMD_eligs_dt$SMD_elig_IPSW, decreasing = TRUE), ]
+SMD_eligs_dt <- SMD_eligs_dt[order(SMD_eligs_dt$SMD_elig_IPSW,
+                                   decreasing = TRUE), ]
 ggplot2::ggsave(
   plot = love_plot(
     SMDs_dt = SMD_eligs_dt,
@@ -395,183 +522,67 @@ ggplot2::ggsave(
     xlab_title = paste0("SMD (Decision registered vs all eligible)"),
     xmax = 1
   ),
-  filename = paste0(results_path, "Supplemental/Figure_S_generalizability_SMD.png"),
+  filename = paste0(results_path, "Supplemental/eFigure_11_love_plot_IPSW.png"),
   width = 15,
   height = 15,
   dpi = 300
 )
 
+#==============================================================================#
+# 4. Baseline tables (Table 1, eTables 2, 10 and 13) ---------------------------
+#==============================================================================#
+# per weighting method:
+#   - unweighted and IPTW: main table (Table 1), HD versus PD (eTable 10), and
+#     the full eligibility cohort (eTable 13, unweighted)
+#   - IPSW: full eligibility cohort weighted to all eligible (eTable 13)
+#   - all but IPSW and IPSW x IPTW: full table (eTable 2) and SMDs for the love
+#     plot
+
 # Create baseline table without weighting and with the four methods of weighting
-for (w_meth in w_meths) {
-  if (w_meth == "unweighted") {
-    weights_meth <- NULL
-  } else {
-    weights_meth <- baseline[[paste0("sw_", w_meth)]]
-  }
-  
-  # create main descriptives table
-  if (w_meth == "unweighted" | w_meth == "IPTW") {
-    table_one <- create_baseline_table(
-      data = baseline,
-      id_name = "LOPNR",
-      weights = weights_meth,
-      vars = listvar_main,
-      categoricalVars = catvar,
-      continuousVars = contvar,
-      IQRVars = non_normal_vars,
-      treatmentColumn = trt_var,
-      treatmentLabel = treatment_label,
-      controlLabel = control_label,
-      tableCaption = paste(
-        "Baseline characteristics of study patients stratified",
-        " by the decision on dialysis vs. conservative management, ",
-        "weighting method:",
-        w_meth
-      )
-    )
-    save_table <- insert_section_breaks(table_one$raw_table, section_sizes_main)
-    assign(paste0("save_table_", w_meth), save_table)
-    
-    # HD vs PD table; drop the empty conservative management level
-    hd_pd_idx <- baseline$dialysis_type != "Conservative management"
-    data_hd_pd <- baseline[hd_pd_idx]
-    data_hd_pd[, dialysis_type := droplevels(dialysis_type)]
-    weights_hd_pd <- if (is.null(weights_meth)) NULL else weights_meth[hd_pd_idx]
-    
-    table_hd_pd <- create_baseline_table(
-      data = data_hd_pd,
-      id_name = "LOPNR",
-      weights = weights_hd_pd,
-      vars = listvar,
-      categoricalVars = catvar,
-      continuousVars = contvar,
-      IQRVars = non_normal_vars,
-      treatmentColumn = "dialysis_type",
-      treatmentValue = "HD",
-      controlValue = "PD",
-      treatmentLabel = "HD",
-      controlLabel = "PD",
-      tableCaption = paste("Baseline characteristics of HD vs PD, weighting method:", w_meth),
-      tableRowLabels = row_labels
-    )
-    save_table <- insert_section_breaks(table_hd_pd$raw_table, section_sizes)
-    assign(paste0("table_HD_PD_", w_meth), save_table)
-    
-    # descriptives full eligibility, unweighted
-    if (w_meth == "unweighted") {
-      table_full_elig <- create_baseline_table(
-        data = elig_cohort,
-        id_name = "LOPNR",
-        weights = NULL,
-        vars = listvar,
-        categoricalVars = catvar,
-        continuousVars = contvar,
-        IQRVars = non_normal_vars,
-        treatmentColumn = "S",
-        treatmentLabel = registered_label,
-        controlLabel = not_registered_label,
-        tableCaption = paste("Baseline characteristics of all eligible patients"),
-        tableRowLabels = row_labels
-      )$raw_table
-      table_full_elig[, "SMD"] <- ""
-      table_full_elig[rownames(table_full_elig) %in% row_names_without_levels, "SMD"] <- sprintf("%.3f", SMD_elig)
-      table_full_elig_unweighted <- insert_section_breaks(table_full_elig, section_sizes)
-    }
-  }
-  
-  # descriptives full eligibility, IPSW
-  if (w_meth == "IPSW") {
-    table_full_elig_IPSW <- create_baseline_table(
-      data = elig_cohort,
-      id_name = "LOPNR",
-      weights = elig_cohort$sw_IPSW,
-      vars = listvar,
-      categoricalVars = catvar,
-      continuousVars = contvar,
-      IQRVars = non_normal_vars,
-      treatmentColumn = "S",
-      treatmentLabel = registered_label,
-      controlLabel = not_registered_label,
-      tableCaption = paste("Baseline characteristics of all eligible patients, IPSW"),
-      tableRowLabels = row_labels
-    )$raw_table
-    table_full_elig_IPSW[, "SMD"] <- ""
-    table_full_elig_IPSW[rownames(table_full_elig_IPSW) %in% row_names_without_levels, "SMD"] <- sprintf("%.3f", SMD_elig_wt)
-    table_full_elig_IPSW <- insert_section_breaks(table_full_elig_IPSW, section_sizes)
-  }
-  
-  # create descriptive statistics table
-  if (w_meth != "IPSW" & w_meth != "IPSW_IPTW") {
-    table_one_full <- create_baseline_table(
-      data = baseline,
-      id_name = "LOPNR",
-      weights = weights_meth,
-      vars = listvar,
-      categoricalVars = catvar,
-      continuousVars = contvar,
-      IQRVars = non_normal_vars,
-      treatmentColumn = trt_var,
-      treatmentLabel = treatment_label,
-      controlLabel = control_label,
-      tableCaption = paste(
-        "Baseline characteristics of study patients stratified",
-        " by the decision on dialysis vs. conservative management, ",
-        "weighting method:",
-        w_meth
-      ),
-      tableRowLabels = row_labels
-    )
-    
-    # save table
-    save_table <- insert_section_breaks(table_one_full$raw_table, section_sizes)
-    assign(paste0("save_full_table_", w_meth), save_table)
-  }
-  
-  # save SMD values for love plot
-  assign(paste0("SMD_", w_meth), table_one_full$smd_table)
-}
-openxlsx::write.xlsx(
-  cbind(save_table_unweighted[, -1],
-        rep("", nrow(save_table_unweighted)),
-        save_table_IPTW[, -1]),
-  rowNames = TRUE,
-  file = paste0(results_path, "Main/Table_S1_raw.xlsx")
-)
-openxlsx::write.xlsx(
-  cbind(save_full_table_unweighted,
-        rep("", nrow(save_full_table_unweighted)),
-        save_full_table_IPTW),
-  rowNames = TRUE,
-  file = paste0(results_path, "Supplemental/Table_S_descriptives_all.xlsx")
-)
-openxlsx::write.xlsx(
-  cbind(table_HD_PD_unweighted[, -1],
-        rep("", nrow(table_HD_PD_unweighted)),
-        table_HD_PD_IPTW[, -1]),
-  rowNames = TRUE,
-  file = paste0(
-    results_path,
-    "Supplemental/Table_S_HD_PD_raw.xlsx"
-  )
-)
-openxlsx::write.xlsx(
-  cbind(
-    table_full_elig_unweighted,
-    rep("", nrow(table_full_elig_unweighted)),
-    table_full_elig_IPSW
-  ),
-  rowNames = TRUE,
-  file = paste0(
-    results_path,
-    "Supplemental/Table_S_descriptives_eligible.xlsx"
-  )
+baseline_tables <- create_baseline_tables(
+  baseline = baseline,
+  elig_cohort = elig_cohort,
+  id_name = id_name,
+  trt_var = trt_var,
+  w_meths = w_meths,
+  listvar = listvar,
+  listvar_main = listvar_main,
+  catvar = catvar,
+  contvar = contvar,
+  non_normal_vars = non_normal_vars,
+  treatment_label = treatment_label,
+  control_label = control_label,
+  registered_label = registered_label,
+  not_registered_label = not_registered_label,
+  row_label_sections = row_label_sections,
+  row_label_sections_main = row_label_sections_main,
+  SMD_elig = SMD_elig[row_cols],
+  SMD_elig_wt = SMD_elig_wt[row_cols]
 )
 
-################################################################################
-### Create love plot of main SMDs before and after IPTW ########################
-################################################################################
-SMDs_dt <- cbind(SMD_unweighted, SMD_IPTW)
-rownames(SMDs_dt) <- varnames
+## Write the tables ------------------------------------------------------------
+# the header rows and row labels are part of the tables (layout of Table 1)
+# Table 1: main variables, unweighted next to IPTW
+openxlsx::write.xlsx(baseline_tables$table_1, rowNames = FALSE, colNames = FALSE,
+                     file = paste0(results_path, "Main/Table_1_baseline_characteristics.xlsx"))
+# eTable 2: all variables, unweighted next to IPTW
+openxlsx::write.xlsx(baseline_tables$etable_2, rowNames = FALSE, colNames = FALSE,
+                     file = paste0(results_path, "Supplemental/eTable_2_baseline_all_variables.xlsx"))
+# eTable 10: HD versus PD, unweighted next to IPTW
+openxlsx::write.xlsx(baseline_tables$etable_10, rowNames = FALSE, colNames = FALSE,
+                     file = paste0(results_path, "Supplemental/eTable_10_baseline_HD_vs_PD.xlsx"))
+# eTable 13: decision registered versus not registered, unweighted next to IPSW
+openxlsx::write.xlsx(baseline_tables$etable_13, rowNames = FALSE, colNames = FALSE,
+                     file = paste0(results_path, "Supplemental/eTable_13_baseline_IPSW.xlsx"))
+
+#==============================================================================#
+# 5. Balance before and after IPTW (eFigure 5) ---------------------------------
+#==============================================================================#
+SMDs_dt <- cbind(SMD_unweighted = baseline_tables$smds$unweighted,
+                 SMD_IPTW = baseline_tables$smds$IPTW)
+rownames(SMDs_dt) <- love_plot_labels
+# without the CRP missingness indicator (kept in the tables)
+SMDs_dt <- SMDs_dt[rownames(SMDs_dt) != "C-reactive protein not measured", ]
 SMDs_dt <- SMDs_dt[order(SMDs_dt[, "SMD_IPTW"], decreasing = TRUE), ]
 ggplot2::ggsave(
   plot = love_plot(
@@ -581,26 +592,32 @@ ggplot2::ggsave(
     xlab_title = paste0("SMD (", treatment_label, " vs. ", control_label, ")"),
     xmax = 1
   ),
-  filename = paste0(results_path, "Supplemental/Figure_S_SMD.png"),
+  filename = paste0(results_path, "Supplemental/eFigure_5_love_plot_IPTW.png"),
   width = 15,
   height = 15,
   dpi = 300
 )
 
-################################################################################
-### Kidney transplantation during follow-up
-################################################################################
-time_to_dia_dt$krt_startdate
-table(time_to_dia_dt$krt_modality)
-trans_dt <- merged_ckd[LOPNR %in% baseline$LOPNR &
-                         krt_modality == "TX" &
-                         !is.na(krt_startdate), .(LOPNR, krt_startdate, krt_modality)][, unique(.SD)]
-baseline_TX <- merge(baseline, trans_dt, all.x = TRUE, by = id_name)
+#==============================================================================#
+# 6. Kidney transplantation during follow-up -----------------------------------
+#==============================================================================#
+# time from the decision to a kidney transplantation (counted in section 7)
+transplant_dt <- merged_ckd[LOPNR %in% baseline$LOPNR &
+                              krt_modality == "TX" &
+                              !is.na(krt_startdate), .(LOPNR,
+                                                       krt_startdate, 
+                                                       krt_modality)][, unique(.SD)]
+baseline_TX <- merge(baseline, transplant_dt, all.x = TRUE, by = id_name)
 baseline_TX[, time_until_TX := krt_startdate - visit_date]
 
-################################################################################
-### Summarize number of decisions
-################################################################################
+#==============================================================================#
+# 7. Treatment switches and numbers for the text -------------------------------
+#==============================================================================#
+
+## Treatment switches ----------------------------------------------------------
+# a switch: a second (or third) decision within 2 years of the first that
+# changes between dialysis and conservative management
+
 # two decisions
 # 1. extract relevant variables
 two_decisions_dt <- merged_ckd[LOPNR %in% baseline$LOPNR &
@@ -615,14 +632,14 @@ two_decisions_dt <- merged_ckd[LOPNR %in% baseline$LOPNR &
 # 2. keep unique rows and ensure ordered by date within patient
 two_decisions_dt <- two_decisions_dt[, unique(.SD)][order(LOPNR, decision_date1)]
 # 3. keep only if second decision is within 2 years of first
-two_decisions_dt <- two_decisions_dt[decision_date2 <= decision_date1 + lubridate::years(2)]
+two_decisions_dt <- two_decisions_dt[decision_date2 <= add_period(date = decision_date1, 
+                                                                  years = 2)]
 # 4. keep only if modality changes
-two_decisions_dt <- two_decisions_dt[, `:=`
-                                     (
-                                       decision_modality1_new = fifelse(decision_modality1 == "Konservativ behandling", 0, 1),
-                                       decision_modality2_new = fifelse(decision_modality2 == "Konservativ behandling", 0, 1)
-                                     )][decision_modality1_new != decision_modality2_new]
-baseline[, n_decision_2 := fifelse(baseline$LOPNR %in% two_decisions_dt$LOPNR, 1, 0)]
+two_decisions_dt <- two_decisions_dt[, `:=`(
+  decision_modality1_new = fifelse(decision_modality1 == "Konservativ behandling", 0, 1),
+  decision_modality2_new = fifelse(decision_modality2 == "Konservativ behandling", 0, 1)
+)][decision_modality1_new != decision_modality2_new]
+baseline[, switch_2_decisions := fifelse(baseline$LOPNR %in% two_decisions_dt$LOPNR, 1, 0)]
 
 # three decisions
 # 1. extract relevant variables
@@ -642,182 +659,210 @@ three_decisions_dt <- merged_ckd[LOPNR %in% baseline$LOPNR &
                                      decision_modality3
                                    )]
 # 2. keep unique rows and ensure ordered by date within patient
-three_decisions_dt <- three_decisions_dt[, unique(.SD)][order(LOPNR, decision_date1)]
+three_decisions_dt <- three_decisions_dt[, unique(.SD)][order(LOPNR,
+                                                              decision_date1)]
 # 3. keep only if second and third decision are within 2 years of first
-three_decisions_dt <- three_decisions_dt[decision_date2 <= decision_date1 + lubridate::years(2) &
-                                           decision_date3 <= decision_date1 + lubridate::years(2)]
+three_decisions_dt <- three_decisions_dt[decision_date2 <= add_period(date = decision_date1, 
+                                                                      years = 2) &
+                                           decision_date3 <= add_period(date = decision_date1, 
+                                                                        years = 2)]
 # 4. keep only if modality changes
-three_decisions_dt <- three_decisions_dt[, `:=`
-                                         (
-                                           decision_modality1_new = fifelse(decision_modality1 == "Konservativ behandling", 0, 1),
-                                           decision_modality2_new = fifelse(decision_modality2 == "Konservativ behandling", 0, 1),
-                                           decision_modality3_new = fifelse(decision_modality3 == "Konservativ behandling", 0, 1)
-                                         )][decision_modality1_new != decision_modality2_new &
-                                              decision_modality2_new != decision_modality3_new]
-baseline[, n_decision_3 := fifelse(baseline$LOPNR %in% three_decisions_dt$LOPNR, 1, 0)]
-three_decisions_dt[LOPNR == 176579584 | LOPNR == 495890215, .(
-  LOPNR,
-  decision_date1,
-  decision_modality1,
-  decision_date2,
-  decision_modality2,
-  decision_date3,
-  decision_modality3
-)]
+three_decisions_dt <- three_decisions_dt[, `:=`(
+  decision_modality1_new = fifelse(decision_modality1 == "Konservativ behandling", 0, 1),
+  decision_modality2_new = fifelse(decision_modality2 == "Konservativ behandling", 0, 1),
+  decision_modality3_new = fifelse(decision_modality3 == "Konservativ behandling", 0, 1)
+)][decision_modality1_new != decision_modality2_new &
+     decision_modality2_new != decision_modality3_new]
+baseline[, switch_3_decisions := fifelse(baseline$LOPNR %in% three_decisions_dt$LOPNR, 1, 0)]
 
+## Numbers for the text --------------------------------------------------------
 # patient counts (one row per patient)
-dia_first <- first_dia_dt[trt == 1]
-cm_first <- first_dia_dt[trt == 0]
+dialysis_arm_first <- first_dialysis_dt[trt == 1]
+cm_arm_first <- first_dialysis_dt[trt == 0]
 
-stats_dialysis <- data.frame(
+stats_descriptives <- data.frame(
   names = c(
+    "# eligible individuals",
+    "% eligible individuals without a recorded treatment decision",
     "Maximum time until dialysis",
     "# patients choosing dialysis",
-    "Treatment switches for dialysis",
     "# treatment switches for dialysis",
-    "Treatment switches for conservative management",
+    "% treatment switches for dialysis",
     "# treatment switches for conservative management",
-    "# patients that chose dialysis starting dialysis within two years",
-    "% patients that chose dialysis starting dialysis within two years",
-    "# patients that chose dialysis starting dialysis within two years, first modality PD",
-    "# patients that chose dialysis starting dialysis within two years, first modality HD",
+    "% treatment switches for conservative management",
+    paste0(
+      "# patients that chose dialysis starting dialysis within ",
+      horizon_yrs,
+      " years"
+    ),
+    paste0(
+      "% patients that chose dialysis starting dialysis within ",
+      horizon_yrs,
+      " years"
+    ),
+    paste0(
+      "# patients that chose dialysis starting dialysis within ",
+      horizon_yrs,
+      " years, first modality PD"
+    ),
+    paste0(
+      "# patients that chose dialysis starting dialysis within ",
+      horizon_yrs,
+      " years, first modality HD"
+    ),
+    "% of those starting dialysis, first modality PD",
+    "% of those starting dialysis, first modality HD",
     "# patients that chose dialysis starting dialysis within 3 months",
     "# patients that chose dialysis starting dialysis between 3-6 months",
     "# patients that chose dialysis starting dialysis between 6-12 months",
-    "# patients that chose dialysis starting dialysis between 12-24 months",
-    "# patients that chose dialysis but died before starting dialysis within two years",
-    "# patients that chose dialysis with no dialysis and alive/censored at two years",
+    paste0(
+      "# patients that chose dialysis starting dialysis between 12-",
+      horizon_yrs * 12,
+      " months"
+    ),
+    paste0(
+      "# patients that chose dialysis but died before starting dialysis ",
+      "within ",
+      horizon_yrs,
+      " years"
+    ),
+    paste0(
+      "% patients that chose dialysis but died before starting dialysis ",
+      "within ",
+      horizon_yrs,
+      " years"
+    ),
+    paste0(
+      "# patients that chose dialysis with no dialysis and alive/censored at ",
+      horizon_yrs,
+      " years"
+    ),
     "# patients choosing conservative management",
-    "# patients that chose CM starting dialysis within two years",
-    "% patients that chose CM starting dialysis within two years",
-    "# patients that chose CM starting dialysis within two years, first modality HD",
-    "# patients that chose CM starting dialysis within two years, first modality PD",
+    paste0(
+      "# patients that chose CM starting dialysis within ",
+      horizon_yrs,
+      " years"
+    ),
+    paste0(
+      "% patients that chose CM starting dialysis within ",
+      horizon_yrs,
+      " years"
+    ),
+    paste0(
+      "# patients that chose CM starting dialysis within ",
+      horizon_yrs,
+      " years, first modality HD"
+    ),
+    paste0(
+      "# patients that chose CM starting dialysis within ",
+      horizon_yrs,
+      " years, first modality PD"
+    ),
+    paste0(
+      "# patients that chose CM who died before starting dialysis within ",
+      horizon_yrs,
+      " years"
+    ),
+    paste0(
+      "% patients that chose CM who died before starting dialysis within ",
+      horizon_yrs,
+      " years"
+    ),
     "# patients that chose CM starting dialysis ever (full follow-up)",
-    "eFigure 6: # patients that chose dialysis never starting dialysis (full follow-up)",
-    "eFigure 6: # patients that chose dialysis who died before starting dialysis (full follow-up)",
-    "Number of transplantations in two years after dialysis decision:",
-    "% transplantations in two years after dialysis decision:"
+    paste(
+      "eFigure 6: # patients that chose dialysis never starting dialysis",
+      "(full follow-up)"
+    ),
+    paste(
+      "eFigure 6: # patients that chose dialysis who died before starting",
+      "dialysis (full follow-up)"
+    ),
+    paste0(
+      "Number of transplantations in ",
+      horizon_yrs,
+      " years after dialysis decision:"
+    ),
+    paste0(
+      "% transplantations in ",
+      horizon_yrs,
+      " years after dialysis decision:"
+    ),
+    paste0(
+      "Number of transplantations in ",
+      horizon_yrs,
+      " years after CM decision:"
+    )
   ),
   counts = c(
-    max(dialysis_df$time_until_dialysis, na.rm = TRUE),
-    nrow(dia_first),
-    sum(baseline$n_decision_2 == 1 & baseline$trt == 1),
-    sum(baseline$n_decision_2 == 1 &
+    elig_cohort[, uniqueN(LOPNR)],
+    elig_cohort[, .(no_decision = all(is.na(trt))),
+                by = LOPNR][, mean(no_decision) * 100],
+    max(dialysis_arm_dt$time_until_dialysis, na.rm = TRUE),
+    nrow(dialysis_arm_first),
+    sum(baseline$switch_2_decisions == 1 & baseline$trt == 1),
+    sum(baseline$switch_2_decisions == 1 &
           baseline$trt == 1) / sum(baseline$trt == 1) * 100,
-    sum(baseline$n_decision_2 == 1 & baseline$trt == 0),
-    sum(baseline$n_decision_2 == 1 &
+    sum(baseline$switch_2_decisions == 1 & baseline$trt == 0),
+    sum(baseline$switch_2_decisions == 1 &
           baseline$trt == 0) / sum(baseline$trt == 0) * 100,
-    dia_first[status_2y == "started dialysis", .N],
-    dia_first[status_2y == "started dialysis", .N] / nrow(dia_first) * 100,
-    dia_first[status_2y == "started dialysis" & first_modality == "PD", .N],
-    dia_first[status_2y == "started dialysis" & first_modality == "HD", .N],
-    dia_first[status_2y == "started dialysis" &
-                first_dia_years <= 3 / 12, .N],
-    dia_first[status_2y == "started dialysis" &
-                first_dia_years > 3 / 12 &
-                first_dia_years <= 0.5, .N],
-    dia_first[status_2y == "started dialysis" &
-                first_dia_years > 0.5 &
-                first_dia_years <= 1, .N],
-    dia_first[status_2y == "started dialysis" &
-                first_dia_years > 1, .N],
-    dia_first[status_2y == "died before dialysis", .N],
-    dia_first[status_2y == "no dialysis, alive/censored", .N],
-    nrow(cm_first),
-    cm_first[status_2y == "started dialysis", .N],
-    cm_first[status_2y == "started dialysis", .N] / nrow(cm_first) * 100,
-    cm_first[status_2y == "started dialysis" & first_modality == "HD", .N],
-    cm_first[status_2y == "started dialysis" & first_modality == "PD", .N],
-    cm_first[!is.na(first_dia_days), .N],
-    dia_first[is.na(first_dia_days), .N],
-    dia_first[is.na(first_dia_days), sum(died_ever)],
+    dialysis_arm_first[status_horizon == "started dialysis", .N],
+    dialysis_arm_first[status_horizon == "started dialysis", .N] /
+      nrow(dialysis_arm_first) * 100,
+    dialysis_arm_first[status_horizon == "started dialysis" &
+                         first_modality == "PD", .N],
+    dialysis_arm_first[status_horizon == "started dialysis" &
+                         first_modality == "HD", .N],
+    dialysis_arm_first[status_horizon == "started dialysis", 
+                       mean(first_modality == "PD") * 100],
+    dialysis_arm_first[status_horizon == "started dialysis", 
+                       mean(first_modality == "HD") * 100],
+    dialysis_arm_first[status_horizon == "started dialysis" &
+                         first_dia_years <= 3 / 12, .N],
+    dialysis_arm_first[status_horizon == "started dialysis" &
+                         first_dia_years > 3 / 12 &
+                         first_dia_years <= 0.5, .N],
+    dialysis_arm_first[status_horizon == "started dialysis" &
+                         first_dia_years > 0.5 &
+                         first_dia_years <= 1, .N],
+    dialysis_arm_first[status_horizon == "started dialysis" &
+                         first_dia_years > 1, .N],
+    dialysis_arm_first[status_horizon == "died before dialysis", .N],
+    dialysis_arm_first[status_horizon == "died before dialysis", .N] /
+      nrow(dialysis_arm_first) * 100,
+    dialysis_arm_first[status_horizon == "no dialysis, alive/censored", .N],
+    nrow(cm_arm_first),
+    cm_arm_first[status_horizon == "started dialysis", .N],
+    cm_arm_first[status_horizon == "started dialysis", .N] /
+      nrow(cm_arm_first) * 100,
+    cm_arm_first[status_horizon == "started dialysis" &
+                   first_modality == "HD", .N],
+    cm_arm_first[status_horizon == "started dialysis" &
+                   first_modality == "PD", .N],
+    cm_arm_first[status_horizon == "died before dialysis", .N],
+    cm_arm_first[status_horizon == "died before dialysis", .N] /
+      nrow(cm_arm_first) * 100,
+    cm_arm_first[!is.na(first_dia_days), .N],
+    dialysis_arm_first[is.na(first_dia_days), .N],
+    dialysis_arm_first[is.na(first_dia_days), sum(died_ever)],
     nrow(unique(baseline_TX[baseline_TX$trt == 1 &
                               as.numeric(baseline_TX$time_until_TX) > 0 &
-                              as.numeric(baseline_TX$time_until_TX) < horizon, "LOPNR"])),
+                              as.numeric(baseline_TX$time_until_TX) <
+                              horizon_days, id_name, with = FALSE])),
     nrow(unique(baseline_TX[baseline_TX$trt == 1 &
                               as.numeric(baseline_TX$time_until_TX) > 0 &
-                              as.numeric(baseline_TX$time_until_TX) < horizon, "LOPNR"])) / sum(baseline$trt ==
-                                                                                                  1) * 100
+                              as.numeric(baseline_TX$time_until_TX) <
+                              horizon_days, id_name, with = FALSE])) /
+      sum(baseline$trt == 1) * 100,
+    nrow(unique(baseline_TX[baseline_TX$trt == 0 &
+                              as.numeric(baseline_TX$time_until_TX) > 0 &
+                              as.numeric(baseline_TX$time_until_TX) <
+                              horizon_days, id_name, with = FALSE]))
   )
 )
-# check: 2-year categories add up to each arm's size
-print(dia_first[, .N, by = status_2y])
-print(cm_first[, .N, by = status_2y])
-openxlsx::write.xlsx(
-  stats_dialysis,
-  rowNames = FALSE,
-  colNames = FALSE,
-  file = paste0(results_path, "Main/Statistics_text.xlsx")
-)
-
-# save cohort
-save(
-  id_name,
-  listvar,
-  listvar_main,
-  catvar,
-  contvar,
-  non_normal_vars,
-  treatment_label,
-  control_label,
-  baseline,
-  model_PS,
-  model_S,
-  coef_PS_overall,
-  elig_cohort,
-  w_meths,
-  trt_var,
-  manual_colors,
-  file = file.path("Data/cohort_with_weights.Rdata")
-)
-
-
-################################################################################
-### Sex and labs in US units (to_us() is in data_manipulation.R)
-################################################################################
-lab_vars <- c("calcium_total", "phosphate", "albumin", "hb")
-table_vars <- c("female", "male", lab_vars)
-table_labels <- c("Number of individuals", "Female, No. (%)", "Male, No. (%)",
-                  "Total calcium, mg/dL", "Phosphorus, mg/dL",
-                  "Albumin, g/L", "Hemoglobin, g/dL")
-
-baseline_us <- to_us(baseline)
-elig_us <- to_us(elig_cohort)
-
-# Table 1: dialysis vs conservative management
-export_sex_labs_us_table(
-  data = baseline_us,
-  weights = baseline_us$sw_IPTW,
-  file = paste0(results_path, "Main/Table_S1_sex_labs_US.xlsx"),
-  treatmentColumn = trt_var,
-  treatmentLabel = treatment_label,
-  controlLabel = control_label
-)
-
-# HD vs PD
-data_hd_pd <- baseline_us[dialysis_type != "Conservative management"]
-data_hd_pd[, dialysis_type := droplevels(dialysis_type)]
-export_sex_labs_us_table(
-  data = data_hd_pd,
-  weights = data_hd_pd$sw_IPTW,
-  file = paste0(results_path, "Supplemental/Table_S_HD_PD_sex_labs_US.xlsx"),
-  drop_overall = TRUE,
-  treatmentColumn = "dialysis_type",
-  treatmentValue = "HD",
-  controlValue = "PD",
-  treatmentLabel = "HD",
-  controlLabel = "PD"
-)
-
-# eTable 13: registered vs not registered, SMD vs ALL eligible (SMD_elig from
-# above; SMDs don't depend on units, and male has the same SMD as female)
-smd_vars <- c("female", "female", lab_vars)
-export_sex_labs_us_table(
-  data = elig_us,
-  weights = elig_us$sw_IPSW,
-  file = paste0(results_path, "Supplemental/Table_S_eligible_sex_labs_US.xlsx"),
-  smd = list(unweighted = SMD_elig[smd_vars], weighted = SMD_elig_wt[smd_vars]),
-  treatmentColumn = "S",
-  treatmentLabel = "Treatment registered",
-  controlLabel = "Treatment not registered"
+# numbers for the text; Main/Statistics_text.xlsx is written at the end of 12,
+# with those of 06, 07 and 12
+save_main_part(
+  name = "stats_descriptives",
+  part = stat_rows(names = stats_descriptives$names, 
+                   estimate = stats_descriptives$counts)
 )

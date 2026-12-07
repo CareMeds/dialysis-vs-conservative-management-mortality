@@ -1,38 +1,116 @@
 ################################################################################
-### Decision for dialysis versus conservative management
-### PART 0 - Data preparation
+#                                                                              #
+#   Decision for dialysis versus conservative management                       #
+#   PART 0 - Data preparation                                                  #
+#                                                                              #
+################################################################################
+#
+#  Purpose  Combines the SNR registry tables (CKD visits, death register, KRT
+#           register and HD/PD visits) into one visit-level data set with one
+#           row per patient visit.
+#  Input    snr_ckd, snr_death, snr_rrt, snr_hdpd (raw data tables)
+#  Output   merged_ckd.Rdata   visit-level CKD data with patient information
+#           snr_rrt_long.Rdata all rows of the KRT register (used in 02)
+#
+#  Sections
+#    0. Set-up
+#    1. Select relevant variables from the CKD file
+#    2. Attach information from the other registers
+#    3. Registration errors
+#    4. Age, laboratory units and study period
+#
 ################################################################################
 
-# remove history
-rm(list = ls(all.names = TRUE))
+#==============================================================================#
+# 0. Set-up --------------------------------------------------------------------
+#==============================================================================#
+
+# remove history (keep the settings defined in Run all.R)
+rm(list = setdiff(
+  ls(all.names = TRUE),
+  c(
+    "horizon_yrs",
+    "horizon_days",
+    "days_per_month",
+    "outcome_var",
+    "time2outcome_var",
+    "n_bootstraps",
+    "data_path",
+    "results_path",
+    "fast_run_scripts",
+    "start_date",
+    "end_date",
+    "id_name"
+  )
+))
 
 # load data
-setwd(
-  "P:/SCREAM2/SCREAM2_Research/Carolien Maas/Project Dialysis versus Conservative Management/"
-)
-load("Data/cleaned/snr_ckd.Rdata")        # CKD patients
-load("Data/cleaned/snr_rrt.Rdata")        # Renal Replacement Therapy (transplantation)
-load("Data/cleaned/snr_hdpd.Rdata")       # lab data from hemodialysis or peritoneal dialysis patients
-load("Data/cleaned/snr_death.Rdata")      # vital status
+# CKD patients
+snr_ckd <- readRDS("Z:/SNR_Swedish_Renal_Registry/Data/raw data tables/snr_ckd.rds")
+# renal Replacement Therapy (transplantation)
+snr_rrt <- readRDS("Z:/SNR_Swedish_Renal_Registry/Data/raw data tables/snr_rrt.rds")
+# lab data from hemodialysis or peritoneal dialysis patients
+snr_hdpd <- readRDS("Z:/SNR_Swedish_Renal_Registry/Data/raw data tables/snr_hdpd.rds")
+# vital status
+snr_death <- readRDS("Z:/SNR_Swedish_Renal_Registry/Data/raw data tables/snr_death.rds")
 
 # load functions
-source("Code/utils/data_manipulation.R")
-
-# set system to English (US), to format dates correctly
-Sys.setlocale("LC_TIME", "en_US.UTF-8")
+source("Code/utils/data_preparation.R")
 
 # load libraries
 library(data.table)
 library(patchwork)
 
-################################################################################
-### Select relevant variables from CKD file ####################################
-################################################################################
-# Convert to data.table
-setDT(SOS_CKDFINAL2024)
+## Dates -----------------------------------------------------------------------
+# set dates (stored as text in the raw tables, exactly as registered); invalid
+# or incomplete dates become NA. English month names are needed for dates such
+# as 06jan1936
+old_locale <- Sys.getlocale("LC_TIME")
+Sys.setlocale("LC_TIME", "C")
+set_dates(dt = snr_hdpd,
+          cols = c("birthdate"),
+          format = "%d%b%Y")
+set_dates(
+  dt = snr_hdpd,
+  cols = c("deathdate", "visit_date"),
+  format = "%m/%d/%Y"
+)
+set_dates(dt = snr_ckd,
+          cols = c("birthdate"),
+          format = "%d%b%Y")
+set_dates(
+  dt = snr_ckd,
+  cols = c(
+    "deathdate",
+    "visit_date",
+    "decision_date1",
+    "decision_date2",
+    "decision_date3",
+    "decision_tx_date1",
+    "info_date1"
+  ),
+  format = "%m/%d/%Y"
+)
+set_dates(
+  dt = snr_rrt,
+  cols = c("birthdate", "krt_startdate"),
+  format = "%d%b%Y"
+)
+set_dates(
+  dt = snr_rrt,
+  cols = c("deathdate", "event_date"),
+  format = "%m/%d/%Y"
+)
+set_dates(dt = snr_death,
+          cols = c("DODSDAT"),
+          format = "%Y%m%d")
+Sys.setlocale("LC_TIME", old_locale)
 
+#==============================================================================#
+# 1. Select relevant variables from the CKD file -------------------------------
+#==============================================================================#
 # Select relevant columns and filter non-missing birthdate
-ckd <- SOS_CKDFINAL2024[, c(
+ckd <- snr_ckd[, c(
   "LOPNR",
   "decision_date1",
   "decision_date2",
@@ -65,35 +143,34 @@ ckd <- SOS_CKDFINAL2024[, c(
   "crp"
 )]
 
-# convert to date
-ckd[, `:=`(
-  birthdate = as.IDate(birthdate, format("%d%b%Y")),
-  DODSDAT = as.IDate(deathdate, format("%m/%d/%Y")),
-  decision_date1 = as.IDate(decision_date1, format("%m/%d/%Y")),
-  decision_date2 = as.IDate(decision_date2, format("%m/%d/%Y")),
-  decision_date3 = as.IDate(decision_date3, format("%m/%d/%Y")),
-  decision_tx_date1 = as.IDate(decision_tx_date1, format("%m/%d/%Y")),
-  visit_date = as.IDate(visit_date, format("%m/%d/%Y"))
-)]
-
 # only keep unique rows
 ckd <- ckd[, unique(.SD)]
-nrow(ckd) # N = 403070
 
 # Sort by LOPNR and visit_date
-setDT(ckd)
 setkey(ckd, LOPNR, visit_date)
 
-################################################################################
-### Attach information from other cohorts
-################################################################################
-# death information
-snr_death <- UT_R_DORS_123160_2023[, c("LOPNR", "DODSDAT", "ULORSAK")]
-setDT(snr_death)
-snr_death[, `:=`(DODSDAT = as.IDate(as.character(DODSDAT), format("%Y%m%d")))]
+#==============================================================================#
+# 2. Attach information from the other registers -------------------------------
+#==============================================================================#
 
+## Death register --------------------------------------------------------------
+# death information
+snr_death <- snr_death[, c("LOPNR", "DODSDAT", "ULORSAK")]
+
+# only keep unique rows
+snr_death <- snr_death[, unique(.SD)]
+
+# a date of death with an unknown day (and sometimes month), cannot be read
+# and is missing: for these deaths the date of death in the CKD registry is used
+ckd_deathdate <- snr_ckd[!is.na(deathdate), 
+                         .(ckd_deathdate = min(deathdate)), 
+                         by = LOPNR]
+snr_death[ckd_deathdate, on = "LOPNR", 
+          DODSDAT := fcoalesce(DODSDAT, i.ckd_deathdate)]
+
+## KRT register ----------------------------------------------------------------
 # renal replacement therapy information
-snr_rrt <- unique(SOS_KRTDATA2024[, c(
+snr_rrt <- unique(snr_rrt[, c(
   "LOPNR",
   "birthdate",
   "clinic",
@@ -106,47 +183,51 @@ snr_rrt <- unique(SOS_KRTDATA2024[, c(
   "modality_cat",
   "prd_cat"
 )])
-setDT(snr_rrt)
 setnames(snr_rrt, "modality_cat", "krt_modality")
-snr_rrt[, `:=`(
-  birthdate = as.IDate(birthdate, format("%d%b%Y")),
-  DODSDAT = as.IDate(deathdate, format("%m/%d/%Y")),
-  event_date = as.IDate(event_date, format("%m/%d/%Y")),
-  krt_startdate = as.IDate(krt_startdate, format("%d%b%Y"))
-)]
+
+# save long snr RRT data
+snr_rrt_long <- copy(snr_rrt)
+save(snr_rrt_long, file = file.path(data_path, "snr_rrt_long.Rdata"))
 
 # some IDs have multiple rows
 snr_rrt[, uniqueN(LOPNR)]          # 43276
 snr_rrt[, .N, by = "LOPNR"][N > 1] # 21292
-snr_rrt[LOPNR == 18316963, ]       # example
 
-# long snr RRT data
-snr_rrt_long <- copy(snr_rrt)
-save(snr_rrt_long, file = "Data/cleaned/snr_rrt_long.Rdata")
-
-# only keep krt_start == 1 information, this does not delete IDs
+# only keep krt_start == 1 information, ensure this does not delete IDs
 snr_rrt <- snr_rrt[krt_start == 1, ]
-snr_rrt[, uniqueN(LOPNR)]      # 43276
+snr_rrt[, uniqueN(LOPNR)]          # 43276
 snr_rrt[, .N, by = "LOPNR"][N > 1] # 1
 # example has two krt start dates
 # but is removed later on because they are not in primary CKD data set
-snr_rrt[LOPNR == 35333149, ]
 
-# dialysis information, note to not use future information
-snr_hdpd <- unique(SOS_DIALYSISDATA2024[, c("LOPNR",
-                                            "birthdate",
-                                            "deathdate",
-                                            "female",
-                                            "vascular_access",
-                                            "visit_date")])
-setDT(snr_hdpd)
+## HD/PD visits ----------------------------------------------------------------
+# dialysis visits (HD/PD): used for the date of the first dialysis visit, the
+# vascular access, and for birthdate and sex when these are missing in the CKD
+# and KRT registers
+snr_hdpd <- unique(snr_hdpd[, c("LOPNR",
+                                "visit_date",
+                                "birthdate",
+                                "female",
+                                "vascular_access")])
+setorder(snr_hdpd, LOPNR, visit_date)
 
-# Define dates and visittype
-snr_hdpd[, `:=`(
-  birthdate = as.IDate(birthdate, format("%d%b%Y")),
-  DODSDAT = as.IDate(deathdate, format("%m/%d/%Y")),
-  visit_date = as.IDate(visit_date, format("%m/%d/%Y"))
-)]
+# one row per patient: first HD/PD visit (start of dialysis according to the
+# HD/PD data) and the first non-missing birthdate, sex and vascular access (in
+# order of visit)
+first_hdpd <- snr_hdpd[, .(
+  krt_startdate   = if (all(is.na(visit_date)))
+    as.IDate(NA)
+  else
+    min(visit_date, na.rm = TRUE),
+  birthdate       = birthdate[!is.na(birthdate)][1],
+  female          = female[!is.na(female)][1],
+  vascular_access = vascular_access[!is.na(vascular_access)][1]
+), by = LOPNR]
+
+## Merge all registers to the CKD visits ---------------------------------------
+# each merge adds columns only (all.x = TRUE): the number of CKD visit rows
+# stays the same; columns that also exist in the CKD data get a suffix (.death,
+# .rrt, .hdpd) and are combined into one column below
 
 # add data on vital status
 merged_ckd <- merge(
@@ -166,72 +247,81 @@ merged_ckd <- merge(
   suffixes = c("", ".rrt")
 )
 
-# add data on birthdate and sex
+# add the date of the first HD/PD visit and the vascular access (one value per
+# patient, no rows are added)
 merged_ckd <- merge(
   merged_ckd,
-  snr_hdpd,
-  by = c("LOPNR", "visit_date"),
-  all = TRUE,
+  first_hdpd,
+  by = "LOPNR",
+  all.x = TRUE,
   suffixes = c("", ".hdpd")
 )
-sum(is.na(merged_ckd$birthdate))
 
-# take the minimum of these merged variables
-colnames.merge <- c("clinic", "county", "birthdate", "DODSDAT", "female", "prd_cat")
-for (colname in colnames.merge) {
-  # print(colSums(is.na(merged_ckd[, .SD, .SDcols = patterns(paste0("^", colname))])))
-  merged_ckd[, (colname) := do.call(fcoalesce, .SD), .SDcols = patterns(paste0("^", colname))]
-  # print(colSums(is.na(merged_ckd[, .SD, .SDcols = patterns(paste0("^", colname))])))
+# patient information: take the first non-missing value, in the order
+# CKD registry -> death register (.death) -> KRT register (.rrt) -> HD/PD data
+# (.hdpd)
+for (colname in c("clinic", 
+                  "county", 
+                  "birthdate", 
+                  "DODSDAT", 
+                  "female", 
+                  "prd_cat")) {
+  source_cols <- grep(paste0("^", colname, "($|\\.)"), names(merged_ckd), 
+                      value = TRUE)
+  merged_ckd[, (colname) := do.call(fcoalesce, .SD), .SDcols = source_cols]
 }
 
+# start of KRT: the earliest of the registered KRT start and the first HD/PD
+# visit (krt_modality stays as registered in the KRT register)
+merged_ckd[, krt_startdate := pmin(krt_startdate,
+                                   krt_startdate.hdpd, 
+                                   na.rm = TRUE)]
+
 # Remove intermediate columns
-merged_ckd[, c(grep("\\.hdpd$", colnames(merged_ckd), value = TRUE),
-               grep("\\.rrt$", colnames(merged_ckd), value = TRUE)) := NULL]
+merged_ckd[, grep("\\.(rrt|hdpd)$", 
+                  colnames(merged_ckd), 
+                  value = TRUE) := NULL]
 
 # Set key for efficient joins and lookups
 setkey(merged_ckd, LOPNR, visit_date)
 
 # Check missings
 colSums(is.na(merged_ckd))
-nrow(merged_ckd) # N = 576292
+nrow(merged_ckd) # N = 403070
 
-################################################################################
-### Registration errors
-################################################################################
-# ensure birthdate is known
-merged_ckd <- merged_ckd[!is.na(birthdate)]
-nrow(merged_ckd) # N = 576292
-
+#==============================================================================#
+# 3. Registration errors -------------------------------------------------------
+#==============================================================================#
 # ensure visit_date is before date of death or has not died yet
 merged_ckd <- merged_ckd[visit_date < DODSDAT | is.na(DODSDAT)]
-nrow(merged_ckd) # N = 576247
+nrow(merged_ckd) # N = 403046
 
-################################################################################
-### Calculate age and eGFR at each visit
-################################################################################
+#==============================================================================#
+# 4. Age, laboratory units and study period ------------------------------------
+#==============================================================================#
+# age in years at each visit
 merged_ckd <- calculate_age(dt = merged_ckd,
                             birthdate_col = "birthdate",
                             visitdate_col = "visit_date")
 
-# fill serum creatinine
-merged_ckd <- retrieve_past_info(
-  dt = merged_ckd,
-  dictionary = merged_ckd,
-  id_name = "LOPNR",
-  date_name = "visit_date",
-  var_name = "screa",
-  lookback_months = 12
-)
+# transform laboratory measurements into US units
+merged_ckd[, `:=`(
+  # mmol/L -> mg/dL
+  calcium_total = calcium_total / 0.25,
+  # mmol/L -> mg/dL
+  phosphate     = phosphate / 0.323,
+  # g/L -> g/dL
+  albumin       = albumin / 10,
+  # g/L -> g/dL
+  hb            = hb / 10
+)]
 
-# calculate eGFR using the 2021 creatinine equation
-merged_ckd[, egfr2021 := ckd_epi_2021_cr(screa, age, female)]
+# male indicator (1 = male, 0 = female), so tables can show both sexes
+merged_ckd[, male := as.integer(female == 0)]
 
-# transform hemoglobin g/l into mmol/l
-merged_ckd[, hb := hb * 0.6206 / 10]
-
-# Ensure to only include visits up to 2023
-end_date <- as.IDate("2024-12-31")
+# only include visits up to the end of the study period
 merged_ckd <- merged_ckd[visit_date <= end_date]
 
 # save file
-save(merged_ckd, end_date, file = "Data/merged_ckd.Rdata")
+save(merged_ckd, file = file.path(data_path, "merged_ckd.Rdata"))
+

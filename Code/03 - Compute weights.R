@@ -1,38 +1,90 @@
 ################################################################################
-### Decision for dialysis versus conservative management
-### PART 3 - Analysis
+#                                                                              #
+#   Decision for dialysis versus conservative management                       #
+#   PART 3 - Compute weights                                                   #
+#                                                                              #
+################################################################################
+#
+#  Purpose  Imputes missing CRP, fits the propensity score (PS) model and the
+#           selection (transportability) model, and computes the weights for
+#           all weighting methods used in the analyses.
+#  Input    analysis_data_cohort.Rdata, analysis_data_elig_cohort.Rdata (02)
+#  Output   cohort_with_weights_<h>y.Rdata (baseline with weights sw_<method>,
+#           elig_cohort, models and variable lists used by 04-13)
+#           eTable 5 (weight summaries), PS model coefficients (Results/Other)
+#
+#  Sections
+#    0. Set-up and variable lists
+#    1. Propensity score model
+#    2. Single imputation of missing CRP
+#    3. IPTW weights and PS model diagnostics
+#    4. Weights for all weighting methods
+#    5. Save
+#
 ################################################################################
 
-# set-up
-rm(list = ls(all.names = TRUE))
-knitr::opts_knit$set(root.dir = "P:/SCREAM2/SCREAM2_Research/Carolien Maas/Project Dialysis versus Conservative Management/")
+#==============================================================================#
+# 0. Set-up and variable lists -------------------------------------------------
+#==============================================================================#
+
+# remove history (keep the settings defined in Run all.R)
+rm(list = setdiff(
+  ls(all.names = TRUE),
+  c(
+    "horizon_yrs",
+    "horizon_days",
+    "days_per_month",
+    "outcome_var",
+    "time2outcome_var",
+    "n_bootstraps",
+    "data_path",
+    "results_path",
+    "fast_run_scripts",
+    "start_date",
+    "end_date",
+    "id_name"
+  )
+))
 set.seed(1)
-setwd(
-  "P:/SCREAM2/SCREAM2_Research/Carolien Maas/Project Dialysis versus Conservative Management/"
-)
-results_path <- "P:/SCREAM2/SCREAM2_Research/Carolien Maas/Project Dialysis versus Conservative Management/Results/"
 
 # load libraries
 library(data.table)
 library(patchwork) # combine figures
 
 # load functions
+source("Code/utils/formatting.R")
 source("Code/utils/weighting.R")
 source("Code/utils/plots.R")
 source("Code/utils/tables.R")
-source("Code/utils/data_manipulation.R")
-source("Code/utils/compute_absolute_relative_risks.R")
 
 # load data
-load("Data/analysis_data_elig_cohort_new.Rdata")
+load(file.path(data_path, "analysis_data_elig_cohort.Rdata"))
 elig_cohort <- cohort_final
-load("Data/analysis_data_cohort_new.Rdata")
+load(file.path(data_path, "analysis_data_cohort.Rdata"))
 baseline <- cohort_final
 
+# follow-up end for the chosen time horizon (02 makes one per horizon, e.g.
+# followup_end_2y)
+followup_end_var <- paste0("followup_end_", horizon_yrs, "y")
+elig_cohort[, followup_end := get(followup_end_var)]
+baseline[, followup_end := get(followup_end_var)]
+
+# define trt_var (id_name is set in Run all.R)
+trt_var <- "trt"
+
+# CRP not measured in the past year (1 = missing), for the full descriptive
+# tables only
+elig_cohort[, missing_crp := factor(as.integer(is.na(crp)), levels = c(0, 1))]
+baseline[, missing_crp := factor(as.integer(is.na(crp)), levels = c(0, 1))]
+
+## Variable lists for the baseline tables --------------------------------------
 # Set variables to include in the baseline table
+# (only used for tables and SMDs, not in the weighting models; male shows both
+# sexes as rows)
 listvar_main <- c(
   "age",
   "female",
+  "male",
   "Davies_score",
   "egfr2021",
   "egfr_cat",
@@ -64,10 +116,12 @@ listvar_main <- c(
   "edu"
 )
 
+# all variables of the full baseline table (eTables)
 listvar <- c(
   "age",
   "age_cat",
   "female",
+  "male",
   "Davies_score",
   "Davies_score_cat",
   "region",
@@ -84,6 +138,7 @@ listvar <- c(
   "albumin",
   "hb",
   "crp",
+  "missing_crp",
   "prd_cat",
   "cancer",
   "ihd",
@@ -150,9 +205,13 @@ non_normal_vars <- c("age",
                      "n_hospital",
                      "n_cvd_hospital")
 
-################################################################################
-### Propensity score model #####################################################
-################################################################################
+#==============================================================================#
+# 1. Propensity score model ----------------------------------------------------
+#==============================================================================#
+# logistic model for the decision for dialysis (trt = 1) versus conservative
+# management; age and eGFR enter as quadratic polynomials and as categories,
+# plus three interactions CRP enters as log(CRP + 1), with its missing values
+# imputed (crp_imp, see the imputation below)
 model_PS <- trt ~ rms::pol(age, 2) + age_cat +
   female +
   rms::pol(egfr2021, 2) + egfr_cat +
@@ -164,7 +223,7 @@ model_PS <- trt ~ rms::pol(age, 2) + age_cat +
   phosphate +
   albumin +
   hb +
-  log(crp + 1) + 
+  log(crp_imp + 1) +
   prd_cat +
   cancer +
   ihd +
@@ -206,11 +265,38 @@ model_PS <- trt ~ rms::pol(age, 2) + age_cat +
   region +
   vasodilator:rms::pol(age, 2) +
   region:rms::pol(age, 2) +
+  region:age_cat + 
   aki:rms::pol(egfr2021, 2)
-  
-# Create IPTW weights on full cohort
-id_name <- "LOPNR"
-trt_var <- "trt"
+
+#==============================================================================#
+# 2. Single imputation of missing CRP ------------------------------------------
+#==============================================================================#
+# missing CRP imputed once in all eligible patients (mice, pmm on log(CRP + 1))
+# with the other 50 confounders, decision group (dialysis/CM/none) and outcome
+# (event, Nelson-Aalen hazard). Models use crp_imp, tables crp; every bootstrap
+# repeats it (impute_crp_bootstrap())
+elig_cohort[, crp_imp := impute_crp(
+  data = elig_cohort,
+  model_PS = model_PS,
+  event_var = outcome_var,
+  time2event_var = time2outcome_var,
+  trt_var = trt_var,
+  seed = 1
+)]
+
+# the patients with a decision (baseline) are also in elig_cohort, on the same
+# day: same value
+elig_row_of_baseline <- match(baseline$LOPNR, elig_cohort$LOPNR)
+baseline[, crp_imp := elig_cohort$crp_imp[elig_row_of_baseline]]
+
+# log-transformed imputed CRP (predictor in the external risk model of 08);
+# replaces the log_crp of 02, which is NA when CRP is missing
+elig_cohort[, log_crp := log(crp_imp + 1)]
+baseline[, log_crp := log(crp_imp + 1)]
+
+#==============================================================================#
+# 3. IPTW weights and PS model diagnostics -------------------------------------
+#==============================================================================#
 out_weights <- create_weights(
   data = baseline,
   id_name = id_name,
@@ -240,115 +326,17 @@ table_one <- create_baseline_table(
 cat("Number of SMDs > 0.1: \n")
 print(table_one$smd_table[which(table_one$smd_table > 0.1)])
 
+## Coefficients of the PS model ------------------------------------------------
 # save coefficients of PS model
 coef_PS_overall <- out_weights$coef_ps
-PS_df <- data.frame(fmt_ci(
-  as.numeric(out_weights$coef_ps),
-  as.numeric(out_weights$lower_ps),
-  as.numeric(out_weights$upper_ps),
-  digits = 2
-),
-fmt_ci(exp(as.numeric(
-  out_weights$coef_ps
-)), exp(as.numeric(
-  out_weights$lower_ps
-)), exp(as.numeric(
-  out_weights$upper_ps
-))))
-rownames(PS_df) <- c(
-  "Intercept",
-  "Age",
-  "Age^2",
-  "Age category 70-74 versus 65-69",
-  "Age category 75-79 versus 65-69",
-  "Age category >=80 versus 65-69",
-  "Female",
-  "eGFR",
-  "eGFR^2",
-  "eGFR category 10-14 versus < 10",
-  "eGFR category 15-20 versus < 10",
-  "Davies score category 2-4 versus < 2",
-  "Davies score category >4 versus < 2",
-  "Calendar year 2013-2017 versus 2007-2012",
-  "Calendar year 2018-2021 versus 2007-2012",
-  "SBP",
-  "SBP category 120-139 versus <120",
-  "SBP category 140-159 versus <120",
-  "SBP category >160 versus <120",
-  "DBP",
-  "DBP category 80-89 versus <80",
-  "DBP category 90-99 versus <80",
-  "DBP category >100 versus <80",
-  "Total calcium, mmol/L",
-  "Phosphorus, mmol/L",
-  "Albumin, g/L",
-  "Haemoglobin , mmol/L",
-  "C-reactive protein",
-  "Primary kidney disease hypertension versus diabetic nephropathy",
-  "Primary kidney disease other versus diabetic nephropathy",
-  "Malignancy",
-  "Ischemic heart disease",
-  "Peripheral vascular disease",
-  "Heart failure",
-  "Diabetes mellitus",
-  "Systemic collagen vascular disease",
-  "COPD",
-  "Cirrhosis",
-  "Psychiatric illness",
-  "Acute coronary syndrome",
-  "Hypertension",
-  "Valvular heart disease",
-  "Other cerebrovascular disease",
-  "Atrial fibrillation",
-  "Other arrhythmias",
-  "Other lung disease",
-  "Venous thromboembolism",
-  "Liver disease",
-  "Fracture",
-  "Acute kidney injury",
-  "Beta blockers",
-  "Calcium channel blockers",
-  "Diuretics",
-  "Renin-angiotensin system inhibitors",
-  "Lipid lowering agents",
-  "Phosphate binder",
-  "Erythropoietin stimulating agents",
-  "Vitamin D",
-  "Digoxin",
-  "Vasodilator",
-  "Antiplatelet agents",
-  "Anticoagulants",
-  "Number of hospitalizations in previous year",
-  "Number of cardiovascular hospitalizations in previous year",
-  "Education",
-  "Iron intravenous versus no iron",
-  "Iron per os versus no iron",
-  "Clinic level regional versus local",
-  "Clinic level academic versus local",
-  "Other versus Örebro/Uppsala",
-  "Södra versus Örebro/Uppsala",
-  "Stockholm versus Örebro/Uppsala",
-  "Västra versus Örebro/Uppsala",
-  "Age * vasodilator",
-  "Age^2 * vasodoliator",
-  "Age * Other regions",
-  "Age^2 * Other regions",
-  "Age * Sodra",
-  "Age^2 * Sodra",
-  "Age * Stockholm",
-  "Age^2 * Stockholm",
-  "Age * Vastra",
-  "Age^2 * Vastra",
-  "eGFR * Acute kidney injury",
-  "eGFR^2 * Acute kidney injury"
-)
-colnames(PS_df) <- c("Coefficients (95% CI)", "HR (95% CI)")
+ps_coef_table <- create_ps_coef_table(out_weights = out_weights)
 openxlsx::write.xlsx(
-  PS_df,
+  ps_coef_table,
   rowNames = TRUE,
   file = paste0(results_path, "Other/Table_Propensity_Score_Model.xlsx")
 )
 
+## Model checks ----------------------------------------------------------------
 # variance inflation factor
 car::vif(glm(model_PS, family = "binomial", data = baseline), type = "terms")
 
@@ -362,16 +350,12 @@ pROC::auc(pROC::roc(
   direction = "<"
 ))
 
-################################################################################
-### Compute weights using several techniques ###################################
-################################################################################
-# compute for all weighting methods
-# 1) IPTW (ATE)
-# 2) SMR (ATT)
-# 3) Fine stratification weights (ATE)
-# 4) Fine stratification weights (ATT)
-# 5) Overlap weighting
-# 6) IPTW and probability of belonging to eligibility cohort (generalizability)
+#==============================================================================#
+# 4. Weights for all weighting methods -----------------------------------------
+#==============================================================================#
+# IPTW (ATE), overlap, IPSW and IPSW x IPTW (generalizability), SMR (ATT and
+# ATU); the selection model has the same terms as the PS model, without the
+# interactions
 w_meths <- c("unweighted",
              "IPTW",
              "overlap",
@@ -379,7 +363,11 @@ w_meths <- c("unweighted",
              "IPSW_IPTW",
              "SMR_ATT",
              "SMR_ATU")
-model_S <- update(model_PS, S ~ . - rms::pol(age, 2):vasodilator)
+model_S <- update(model_PS, S ~ . -
+                    vasodilator:rms::pol(age, 2) -
+                    region:rms::pol(age, 2) -
+                    region:age_cat -
+                    aki:rms::pol(egfr2021, 2))
 for (w_meth in w_meths[-1]) {
   out_weights <- create_weights(
     data = baseline,
@@ -396,37 +384,29 @@ for (w_meth in w_meths[-1]) {
   baseline[[paste0("sw_", w_meth)]] <- as.numeric(out_weights$data$w)
 }
 
+## Summary of the weights (eTable 5) -------------------------------------------
 # Summarize statistics on weights across methods
-summ_weights <- data.table::rbindlist(lapply(w_meths[-1], function(w_meth) {
-  # build a small data.table with trt and the corresponding weight
-  weights_dt <- baseline[, .(trt, weights = get(paste0("sw_", w_meth)))]
-  
-  # summarize weights (data.table with Statistic, Overall, Control, Treated)
-  summ_dt <- summarize.weights(weights_dt)
-  
-  # add Method column for this iteration
-  summ_dt[, Method := w_meth]
-  
-  # reorder columns: Method first
-  data.table::setcolorder(summ_dt,
-                          c("Method", "Statistic", "Overall", "Control", "Treated"))
-}), fill = TRUE)
+weight_summary <- create_weight_summary_table(data = baseline, w_meths = w_meths[-1])
 
 # Write to Excel (one worksheet)
 openxlsx::write.xlsx(
-  x = summ_weights,
-  file = file.path(results_path, "Supplemental/Table_S_weights.xlsx"),
+  x = weight_summary,
+  file = file.path(results_path, "Supplemental/eTable_5_weight_summary.xlsx"),
   rowNames = FALSE,
   overwrite = TRUE
 )
 
-# set sw_ISPW to 1 for those not in baseline, and to IPSW for those in baseline
-idx <- match(elig_cohort$LOPNR, baseline$LOPNR) # gives NA for S = 0 rows
-elig_cohort[, sw_IPSW := data.table::fifelse(is.na(idx), 1, baseline$sw_IPSW[idx])]
+# sw_IPSW = 1 for patients without a decision
+# gives NA for S = 0 rows
+baseline_row_of_elig <- match(elig_cohort$LOPNR, baseline$LOPNR)
+elig_cohort[, sw_IPSW := data.table::fifelse(is.na(baseline_row_of_elig), 1, 
+                                             baseline$sw_IPSW[baseline_row_of_elig])]
 
+#==============================================================================#
+# 5. Save ----------------------------------------------------------------------
+#==============================================================================#
 # save cohort
 save(
-  id_name,
   listvar,
   listvar_main,
   catvar,
@@ -437,9 +417,11 @@ save(
   baseline,
   model_PS,
   model_S,
-  coef_PS_overall,
   elig_cohort,
   w_meths,
   trt_var,
-  file = file.path("Data/cohort_with_weights.Rdata")
+  file = file.path(
+    data_path,
+    paste0("cohort_with_weights_", horizon_yrs, "y.Rdata")
+  )
 )
