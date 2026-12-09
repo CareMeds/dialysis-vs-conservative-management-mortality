@@ -53,17 +53,18 @@ id_name <- "LOPNR"
 # Use FALSE again whenever the data, models or n_bootstraps change; a script run
 # on its own uses FALSE
 fast_run_scripts <- list(
-  "05" = TRUE,
   # ATE
-  "06" = TRUE,
+  "05" = FALSE,
   # Competing risk time-to-dialysis
-  "07" = TRUE,
+  "06" = FALSE,
   # Home time
-  "08" = TRUE,
+  "07" = FALSE,
   # Continuous HTE
-  "12" = TRUE,
+  "08" = FALSE,
   # SA positivity
-  "13" = TRUE   # Subgroup analysis
+  "12" = FALSE,
+  # Subgroup analysis
+  "13" = FALSE   
 )
 
 #==============================================================================#
@@ -91,20 +92,20 @@ setwd(
 # 3. Pipeline ------------------------------------------------------------------
 #==============================================================================#
 
-# ## Data preparation and cohort -------------------------------------------------
-# # prepare data
-# source("Code/00 - Data preparation.R")
-# 
-# # apply eligibility criteria
-# source("Code/01 - Apply eligibility criteria.R")
-# 
-# # create covariates and outcomes
-# source("Code/02 - Covariate and outcome derivation.R")
-# 
-# # Weights and descriptives ----------------------------------------------------
-# # fit transportability and propensity score model, and create weights
-# source("Code/03 - Compute weights.R")
-# 
+# Data preparation and cohort -------------------------------------------------
+# prepare data
+source("Code/00 - Data preparation.R")
+
+# apply eligibility criteria
+source("Code/01 - Apply eligibility criteria.R")
+
+# create covariates and outcomes
+source("Code/02 - Covariate and outcome derivation.R")
+
+# Weights and descriptives ----------------------------------------------------
+# fit transportability and propensity score model, and create weights
+source("Code/03 - Compute weights.R")
+
 # create descriptive statistics
 source("Code/04 - Descriptives.R")
 
