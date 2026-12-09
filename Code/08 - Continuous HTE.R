@@ -78,10 +78,11 @@ load(file.path(
 ))
 
 # bootstraps (validation, HTE) are saved or reloaded via fast_run; tables and
-# figures always run. run_validation: TRUE = internal validation of the risk
-# model (optimism-corrected calibration and AUC, eFigures M3-2/M3-3); FALSE =
-# skip it
-run_validation <- TRUE
+# figures always run. run_validation: 
+# TRUE = internal validation of the risk model 
+# (optimism-corrected calibration and AUC, eFigures M3-2/M3-3); 
+# FALSE = skip it 
+run_validation <- TRUE 
 
 #==============================================================================#
 # 1. Risk model at the time horizon --------------------------------------------
