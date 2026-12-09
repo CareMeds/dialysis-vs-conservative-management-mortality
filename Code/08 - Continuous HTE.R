@@ -81,7 +81,7 @@ load(file.path(
 # figures always run. run_validation: TRUE = internal validation of the risk
 # model (optimism-corrected calibration and AUC, eFigures M3-2/M3-3); FALSE =
 # skip it
-run_validation <- FALSE
+run_validation <- TRUE
 
 #==============================================================================#
 # 1. Risk model at the time horizon --------------------------------------------
